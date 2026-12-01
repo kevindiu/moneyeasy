@@ -1,0 +1,17 @@
+{
+  "name": "MoneyEasy 自動記數",
+  "short_name": "MoneyEasy",
+  "description": "Automated personal expense tracker with LLM & iOS Shortcut integration",
+  "theme_color": "#0f172a",
+  "background_color": "#0f172a",
+  "display": "standalone",
+  "start_url": "/",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

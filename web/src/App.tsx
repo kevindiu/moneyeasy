@@ -1,0 +1,347 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  FileSpreadsheet,
+  Inbox,
+  LayoutDashboard,
+  ListOrdered,
+  Lock,
+  Plus,
+  Settings,
+  Wallet,
+} from 'lucide-react';
+import { api, setSavedPassword } from './api/client';
+import { QuickAddModal, type QuickAddInitialData, txToInitial } from './components/QuickAddModal';
+import { CSVImportPage } from './pages/CSVImportPage';
+import { DashboardPage } from './pages/DashboardPage';
+import { InboxPage } from './pages/InboxPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { TransactionsPage } from './pages/TransactionsPage';
+import type { AllSettings, Category, RawEvent, Transaction } from './types';
+
+type Tab = 'dashboard' | 'transactions' | 'inbox' | 'csv' | 'settings';
+
+export function App() {
+  const [tab, setTab] = useState<Tab>('dashboard');
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const [authChecked, setAuthChecked] = useState(false);
+  const [needsLogin, setNeedsLogin] = useState(false);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [loginError, setLoginError] = useState('');
+
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [settings, setSettings] = useState<AllSettings | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('');
+
+  // Modal state
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<'create' | 'edit' | 'rescue'>('create');
+  const [modalInitial, setModalInitial] = useState<QuickAddInitialData | undefined>();
+  const [rescueEventId, setRescueEventId] = useState<string | null>(null);
+
+  const loadBootstrap = useCallback(async () => {
+    const [cats, sett] = await Promise.all([api.listCategories(), api.getSettings()]);
+    setCategories(cats);
+    setSettings(sett);
+  }, []);
+
+  useEffect(() => {
+    api
+      .health()
+      .then((h) => {
+        if (h?.version) setAppVersion(h.version);
+      })
+      .catch(() => {});
+    api
+      .authStatus()
+      .then(async (st) => {
+        if (st.password_required && !st.authenticated) {
+          setNeedsLogin(true);
+        } else {
+          setNeedsLogin(false);
+          await loadBootstrap();
+        }
+      })
+      .finally(() => setAuthChecked(true));
+  }, [loadBootstrap]);
+
+  const refreshAll = useCallback(() => {
+    loadBootstrap();
+    setRefreshKey((k) => k + 1);
+  }, [loadBootstrap]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError('');
+    try {
+      await api.authVerify(passwordInput);
+      setSavedPassword(passwordInput);
+      setNeedsLogin(false);
+      await loadBootstrap();
+    } catch {
+      setLoginError('密碼唔正確');
+    }
+  };
+
+  const openQuickAdd = () => {
+    setModalMode('create');
+    setModalInitial(undefined);
+    setRescueEventId(null);
+    setModalOpen(true);
+  };
+
+  const openEditTx = (tx: Transaction) => {
+    setModalMode('edit');
+    setModalInitial(txToInitial(tx));
+    setRescueEventId(null);
+    setModalOpen(true);
+  };
+
+  const openRescueEvent = (ev: RawEvent, prefill: QuickAddInitialData) => {
+    setModalMode('rescue');
+    setModalInitial(prefill);
+    setRescueEventId(ev.id);
+    setModalOpen(true);
+  };
+
+  const handleModalSubmit = async (data: {
+    amount: number;
+    currency: string;
+    merchant: string;
+    category_id: string;
+    payment_method: string;
+    occurred_at: string;
+    is_reconciled: boolean;
+    note: string;
+    create_rule?: boolean;
+  }) => {
+    if (modalMode === 'edit' && modalInitial?.id) {
+      await api.updateTransaction(modalInitial.id, data);
+    } else if (modalMode === 'rescue' && rescueEventId) {
+      await api.forceRecordEvent(rescueEventId, data);
+    } else {
+      await api.createTransaction(data);
+    }
+    if (data.create_rule && data.merchant.trim() && data.category_id) {
+      await api.createRule({
+        name: `商戶規則: ${data.merchant.trim()}`,
+        scope: 'all',
+        rule_type: 'categorize',
+        pattern: data.merchant.trim(),
+        match_type: 'contains',
+        priority: 30,
+        enabled: true,
+        action: {
+          category_id: data.category_id,
+          payment_method: data.payment_method || undefined,
+        },
+      });
+    }
+    refreshAll();
+  };
+
+  const handleModalDelete = async (id: string) => {
+    await api.deleteTransaction(id);
+    refreshAll();
+  };
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-400 text-sm">
+        載入中...
+      </div>
+    );
+  }
+
+  if (needsLogin) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 p-4">
+        <form
+          onSubmit={handleLogin}
+          className="w-full max-w-sm p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4"
+        >
+          <div className="flex items-center gap-2 text-white font-bold text-lg">
+            <Lock className="w-5 h-5 text-emerald-400" />
+            MoneyEasy 登入
+          </div>
+          {loginError && <div className="text-xs text-red-400">{loginError}</div>}
+          <input
+            type="password"
+            placeholder="輸入 APP_PASSWORD"
+            value={passwordInput}
+            onChange={(e) => setPasswordInput(e.target.value)}
+            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
+          />
+          <button
+            type="submit"
+            className="w-full py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-sm"
+          >
+            進入
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  const navItems: { id: Tab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'dashboard', label: '總覽', icon: LayoutDashboard },
+    { id: 'transactions', label: '交易', icon: ListOrdered },
+    { id: 'inbox', label: 'Inbox', icon: Inbox },
+    { id: 'csv', label: 'CSV對數', icon: FileSpreadsheet },
+    { id: 'settings', label: '設定', icon: Settings },
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col md:flex-row">
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 bg-slate-900/70 border-r border-slate-800 p-4">
+        <div className="flex items-center gap-2.5 px-2 py-2 mb-6">
+          <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center">
+            <Wallet className="w-5 h-5 text-emerald-400" />
+          </div>
+          <div>
+            <div className="font-bold text-white leading-tight">MoneyEasy</div>
+            <div className="text-[11px] text-slate-400">
+              自動化個人記數{appVersion ? ` · ${appVersion}` : ''}
+            </div>
+          </div>
+        </div>
+
+        <nav className="space-y-1 flex-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
+                  active
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <button
+          onClick={openQuickAdd}
+          className="mt-4 w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm shadow-lg shadow-emerald-500/20 transition"
+        >
+          <Plus className="w-4 h-4" /> 手動記數
+        </button>
+      </aside>
+
+      {/* Mobile Top Bar */}
+      <header className="md:hidden sticky top-0 z-30 bg-slate-950/85 backdrop-blur-md border-b border-slate-800/80 px-4 py-3 flex items-center justify-between">
+        <div className="flex items-center gap-2 font-bold text-white">
+          <Wallet className="w-5 h-5 text-emerald-400" />
+          <span>MoneyEasy</span>
+          {appVersion && (
+            <span className="text-[10px] font-mono font-normal px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+              {appVersion}
+            </span>
+          )}
+        </div>
+        <button
+          onClick={openQuickAdd}
+          className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-500 text-slate-950 text-xs font-semibold"
+        >
+          <Plus className="w-3.5 h-3.5" /> 記數
+        </button>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 md:pl-60 pb-24 md:pb-10">
+        <div className="max-w-4xl mx-auto p-4 sm:p-6">
+          {tab === 'dashboard' && (
+            <DashboardPage
+              refreshKey={refreshKey}
+              onNavigate={setTab}
+              onOpenQuickAdd={openQuickAdd}
+              onEditTx={openEditTx}
+            />
+          )}
+          {tab === 'transactions' && (
+            <TransactionsPage
+              refreshKey={refreshKey}
+              categories={categories}
+              onEditTx={openEditTx}
+            />
+          )}
+          {tab === 'inbox' && settings && (
+            <InboxPage
+              refreshKey={refreshKey}
+              apiKey={settings.security.api_key}
+              defaultCurrency={settings.general.default_currency}
+              categories={categories}
+              onRescueEvent={openRescueEvent}
+              onRefresh={refreshAll}
+            />
+          )}
+          {tab === 'csv' && (
+            <CSVImportPage categories={categories} onRefreshAll={refreshAll} />
+          )}
+          {tab === 'settings' && settings && (
+            <SettingsPage
+              settings={settings}
+              categories={categories}
+              appVersion={appVersion}
+              onRefreshAll={refreshAll}
+            />
+          )}
+        </div>
+      </main>
+
+      {/* Floating + Button (Mobile & Desktop quick access) */}
+      <button
+        onClick={openQuickAdd}
+        aria-label="手動記數"
+        className="md:hidden fixed right-4 bottom-20 z-40 w-14 h-14 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-xl shadow-emerald-500/30 flex items-center justify-center transition active:scale-95"
+      >
+        <Plus className="w-7 h-7" />
+      </button>
+
+      {/* Mobile Bottom Nav */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 pb-safe">
+        <div className="grid grid-cols-5">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-medium ${
+                  active ? 'text-emerald-400' : 'text-slate-400'
+                }`}
+              >
+                <Icon className="w-5 h-5 mb-0.5" />
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Quick Add / Edit / Rescue Modal */}
+      <QuickAddModal
+        open={modalOpen}
+        mode={modalMode}
+        initial={modalInitial}
+        categories={categories}
+        paymentMethods={settings?.general.payment_methods || []}
+        defaultCurrency={settings?.general.default_currency || 'JPY'}
+        onClose={() => setModalOpen(false)}
+        onSubmit={handleModalSubmit}
+        onDelete={handleModalDelete}
+      />
+    </div>
+  );
+}
+
+export default App;

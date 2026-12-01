@@ -1,0 +1,293 @@
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, Inbox, Plus } from 'lucide-react';
+import { api } from '../api/client';
+import type { DashboardSummary, Transaction } from '../types';
+
+interface DashboardPageProps {
+  refreshKey: number;
+  onNavigate: (tab: 'dashboard' | 'transactions' | 'inbox' | 'csv' | 'settings') => void;
+  onOpenQuickAdd: () => void;
+  onEditTx: (tx: Transaction) => void;
+}
+
+function currentMonthStr(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function shiftMonth(month: string, delta: number): string {
+  const [y, m] = month.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function formatMoney(amount: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat('ja-JP', {
+      style: 'currency',
+      currency: currency || 'JPY',
+      maximumFractionDigits: currency === 'JPY' ? 0 : 2,
+    }).format(amount);
+  } catch {
+    return `${currency} ${amount.toLocaleString()}`;
+  }
+}
+
+export const DashboardPage: React.FC<DashboardPageProps> = ({
+  refreshKey,
+  onNavigate,
+  onOpenQuickAdd,
+  onEditTx,
+}) => {
+  const [month, setMonth] = useState(currentMonthStr());
+  const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    api
+      .getDashboard(month)
+      .then((res) => {
+        if (active) {
+          setSummary(res);
+          setError('');
+        }
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : '載入失敗');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [month, refreshKey]);
+
+  const maxDaily = Math.max(1, ...(summary?.daily_trend.map((d) => d.total_amount) || [1]));
+
+  return (
+    <div className="space-y-5">
+      {/* Month selector */}
+      <div className="flex items-center justify-between">
+        <h1 className="text-xl font-bold text-white">總覽 Dashboard</h1>
+        <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-xl p-1">
+          <button
+            onClick={() => setMonth((m) => shiftMonth(m, -1))}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <span className="px-2.5 text-sm font-medium text-slate-200 tabular-nums">{month}</span>
+          <button
+            onClick={() => setMonth((m) => shiftMonth(m, 1))}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-300 text-sm">
+          {error}
+        </div>
+      )}
+
+      {/* Alerts for Needs Review / Skipped */}
+      {summary && summary.needs_review_count > 0 && (
+        <button
+          onClick={() => onNavigate('inbox')}
+          className="w-full flex items-center justify-between p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-200 hover:bg-amber-500/20 transition text-left"
+        >
+          <div className="flex items-center gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
+            <div>
+              <div className="text-sm font-semibold">有 {summary.needs_review_count} 條事件待確認</div>
+              <div className="text-xs text-amber-300/80">撳呢度去 Event Inbox 檢視或一鍵補記</div>
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-amber-300" />
+        </button>
+      )}
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        <div className="col-span-2 sm:col-span-1 p-4 rounded-2xl bg-gradient-to-br from-emerald-950/80 to-slate-900 border border-emerald-500/20">
+          <div className="text-xs text-emerald-300/80 font-medium">本月總支出</div>
+          <div className="mt-1 text-2xl sm:text-3xl font-bold text-white tabular-nums">
+            {loading ? '...' : formatMoney(summary?.total_amount || 0, summary?.currency || 'JPY')}
+          </div>
+          <div className="mt-1 text-xs text-slate-400">{summary?.transaction_count || 0} 筆交易</div>
+        </div>
+
+        <button
+          onClick={() => onNavigate('inbox')}
+          className="p-4 rounded-2xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-left transition"
+        >
+          <div className="flex items-center gap-1.5 text-xs text-slate-400">
+            <Inbox className="w-3.5 h-3.5" /> 已略過 / 待處理
+          </div>
+          <div className="mt-1 text-2xl font-bold text-white tabular-nums">
+            {(summary?.skipped_count || 0) + (summary?.needs_review_count || 0)}
+          </div>
+          <div className="mt-1 text-xs text-slate-400">
+            Skip {summary?.skipped_count || 0} · 待審 {summary?.needs_review_count || 0}
+          </div>
+        </button>
+
+        <button
+          onClick={onOpenQuickAdd}
+          className="p-4 rounded-2xl bg-slate-900 border border-dashed border-emerald-500/40 hover:border-emerald-400 text-left transition flex flex-col justify-between"
+        >
+          <div className="text-xs text-emerald-400 font-medium">快速記帳</div>
+          <div className="flex items-center gap-2 mt-2 text-white font-semibold text-sm">
+            <Plus className="w-4 h-4 text-emerald-400" />
+            手動入數
+          </div>
+        </button>
+      </div>
+
+      {/* Daily Trend Bar Chart */}
+      {summary && summary.daily_trend.length > 0 && (
+        <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-semibold text-slate-200">每日支出趨勢</h2>
+            <span className="text-xs text-slate-500">{month}</span>
+          </div>
+          <div className="flex items-end gap-1 h-24">
+            {summary.daily_trend.map((d) => {
+              const pct = Math.max(4, Math.round((d.total_amount / maxDaily) * 100));
+              const dayNum = d.date.slice(-2);
+              return (
+                <div
+                  key={d.date}
+                  title={`${d.date}: ${formatMoney(d.total_amount, summary.currency)} (${d.count}筆)`}
+                  className="flex-1 flex flex-col items-center justify-end h-full group"
+                >
+                  <div
+                    className={`w-full rounded-t-sm transition-all ${
+                      d.total_amount > 0
+                        ? 'bg-emerald-500/80 group-hover:bg-emerald-400'
+                        : 'bg-slate-800/70'
+                    }`}
+                    style={{ height: d.total_amount > 0 ? `${pct}%` : '3px' }}
+                  />
+                  {Number(dayNum) % 5 === 0 && (
+                    <span className="text-[9px] text-slate-500 mt-1">{Number(dayNum)}</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Category Breakdown */}
+      <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+        <h2 className="text-sm font-semibold text-slate-200 mb-3">分類佔比</h2>
+        {!summary || summary.category_breakdown.length === 0 ? (
+          <p className="text-sm text-slate-500 py-4 text-center">今個月仲未有記帳紀錄</p>
+        ) : (
+          <div className="space-y-3">
+            {summary.category_breakdown.map((c) => {
+              const pct =
+                summary.total_amount > 0
+                  ? Math.round((c.total_amount / summary.total_amount) * 100)
+                  : 0;
+              return (
+                <div key={c.category_id} className="space-y-1">
+                  <div className="flex items-center justify-between text-sm">
+                    <div className="flex items-center gap-2">
+                      <span>{c.category_icon}</span>
+                      <span className="font-medium text-slate-200">{c.category_name}</span>
+                      <span className="text-xs text-slate-500">({c.count})</span>
+                      {c.budget_monthly > 0 && (
+                        <span
+                          className={`text-[11px] px-1.5 py-0.5 rounded ${
+                            c.total_amount > c.budget_monthly
+                              ? 'bg-red-500/20 text-red-300'
+                              : c.total_amount >= c.budget_monthly * 0.8
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          預算 {Math.round((c.total_amount / c.budget_monthly) * 100)}% (
+                          {formatMoney(c.budget_monthly, summary.currency)})
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 tabular-nums">
+                      <span className="font-semibold text-white">
+                        {formatMoney(c.total_amount, summary.currency)}
+                      </span>
+                      <span className="text-xs text-slate-400 w-9 text-right">{pct}%</span>
+                    </div>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${Math.max(3, pct)}%`,
+                        backgroundColor: c.category_color || '#10b981',
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Recent Transactions */}
+      <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold text-slate-200">最近交易</h2>
+          <button
+            onClick={() => onNavigate('transactions')}
+            className="text-xs text-emerald-400 hover:text-emerald-300"
+          >
+            睇全部 →
+          </button>
+        </div>
+        {!summary || summary.recent_transactions.length === 0 ? (
+          <p className="text-sm text-slate-500 py-4 text-center">未有交易，撳右下角 + 手動記數或由 iOS Shortcut 轉發通知</p>
+        ) : (
+          <div className="divide-y divide-slate-800/80">
+            {summary.recent_transactions.map((tx) => (
+              <button
+                key={tx.id}
+                onClick={() => onEditTx(tx)}
+                className="w-full py-2.5 flex items-center justify-between text-left hover:bg-slate-800/40 px-2 -mx-2 rounded-xl transition"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-slate-800 flex items-center justify-center text-lg shrink-0">
+                    {tx.category_icon || '📦'}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-white truncate">
+                      {tx.merchant || tx.category_name || '未命名消費'}
+                    </div>
+                    <div className="text-xs text-slate-400 flex items-center gap-1.5">
+                      <span>{new Date(tx.occurred_at).toLocaleString('zh-HK', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                      {tx.payment_method && <span>· {tx.payment_method}</span>}
+                      <span className="px-1.5 py-0.2 rounded bg-slate-800 text-[10px] uppercase text-slate-400">
+                        {tx.source}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="text-sm font-bold text-white tabular-nums pl-2">
+                  {formatMoney(tx.amount, tx.currency)}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

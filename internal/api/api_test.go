@@ -1,0 +1,285 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/kevindiu/moneyeasy/internal/db"
+	"github.com/kevindiu/moneyeasy/internal/domain"
+	"github.com/kevindiu/moneyeasy/internal/ingest"
+	"github.com/kevindiu/moneyeasy/internal/ingest/csvimport"
+	"github.com/kevindiu/moneyeasy/internal/llm"
+)
+
+type apiMockLLM struct{}
+
+func (m *apiMockLLM) Name() string { return "mock:api" }
+func (m *apiMockLLM) ExtractExpense(_ context.Context, _ llm.ExtractRequest) (*llm.ExtractResult, error) {
+	return &llm.ExtractResult{
+		IsExpense:          true,
+		Confidence:         0.92,
+		Amount:             1500,
+		Currency:           "JPY",
+		Merchant:           "Ichiran Ramen",
+		PaymentMethod:      "PayPay",
+		CategorySuggestion: "飲食",
+	}, nil
+}
+
+func (m *apiMockLLM) CompleteText(_ context.Context, _, _ string) (string, error) {
+	return "mock summary", nil
+}
+
+func newTestAPIServer(t *testing.T) (*Server, http.Handler, string) {
+	t.Helper()
+	store, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	p := ingest.NewPipeline(store, nil)
+	p.SetLLMFactory(func(_ domain.LLMSettings) (llm.Provider, error) {
+		return &apiMockLLM{}, nil
+	})
+
+	srv := NewServer(store, p, nil, "")
+	var sec domain.SecuritySettings
+	_ = store.GetSetting(context.Background(), "security", &sec)
+	return srv, srv.Router(""), sec.APIKey
+}
+
+func TestManualTransactionCRUD(t *testing.T) {
+	_, handler, _ := newTestAPIServer(t)
+
+	// Create
+	createBody := `{"amount":1280,"currency":"JPY","merchant":"Sukiya","category_id":"cat_food","payment_method":"Cash","note":"lunch"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/transactions", bytes.NewBufferString(createBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var created domain.Transaction
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created: %v", err)
+	}
+	if created.Amount != 1280 || created.Merchant != "Sukiya" || created.Source != "manual" {
+		t.Fatalf("unexpected created tx: %+v", created)
+	}
+
+	// List
+	reqList := httptest.NewRequest(http.MethodGet, "/api/v1/transactions?q=Sukiya", nil)
+	recList := httptest.NewRecorder()
+	handler.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", recList.Code)
+	}
+	var list []domain.Transaction
+	_ = json.Unmarshal(recList.Body.Bytes(), &list)
+	if len(list) != 1 {
+		t.Fatalf("expected 1 tx, got %d", len(list))
+	}
+
+	// Update
+	updBody := `{"amount":1380,"currency":"JPY","merchant":"Sukiya Large","category_id":"cat_food","payment_method":"PayPay"}`
+	reqUpd := httptest.NewRequest(http.MethodPut, "/api/v1/transactions/"+created.ID, bytes.NewBufferString(updBody))
+	recUpd := httptest.NewRecorder()
+	handler.ServeHTTP(recUpd, reqUpd)
+	if recUpd.Code != http.StatusOK {
+		t.Fatalf("expected 200 on update, got %d: %s", recUpd.Code, recUpd.Body.String())
+	}
+
+	// Delete
+	reqDel := httptest.NewRequest(http.MethodDelete, "/api/v1/transactions/"+created.ID, nil)
+	recDel := httptest.NewRecorder()
+	handler.ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("expected 200 on delete, got %d", recDel.Code)
+	}
+}
+
+func TestIngestPushAuthAndFormats(t *testing.T) {
+	_, handler, apiKey := newTestAPIServer(t)
+
+	// 1. Missing/wrong API key -> 401
+	reqUnauth := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/push", bytes.NewBufferString(`{"text":"test"}`))
+	recUnauth := httptest.NewRecorder()
+	handler.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without key, got %d", recUnauth.Code)
+	}
+
+	// 2. Valid JSON payload with X-API-Key
+	reqJSON := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/push", bytes.NewBufferString(`{"app":"PayPay","title":"お支払い","body":"一蘭で1500円"}`))
+	reqJSON.Header.Set("Content-Type", "application/json")
+	reqJSON.Header.Set("X-API-Key", apiKey)
+	recJSON := httptest.NewRecorder()
+	handler.ServeHTTP(recJSON, reqJSON)
+	if recJSON.Code != http.StatusOK {
+		t.Fatalf("expected 200 on json push, got %d: %s", recJSON.Code, recJSON.Body.String())
+	}
+	var pushRes ingest.PushResult
+	_ = json.Unmarshal(recJSON.Body.Bytes(), &pushRes)
+	if pushRes.Event.Status != domain.EventStatusRecorded || pushRes.Transaction == nil || pushRes.Transaction.Amount != 1500 {
+		t.Fatalf("unexpected push result: %+v", pushRes)
+	}
+
+	// 3. Valid text/plain payload with Bearer token (skipped by promo blacklist)
+	reqPlain := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/push?app=PayPay", bytes.NewBufferString("PayPay キャンペーン実施中！"))
+	reqPlain.Header.Set("Content-Type", "text/plain")
+	reqPlain.Header.Set("Authorization", "Bearer "+apiKey)
+	recPlain := httptest.NewRecorder()
+	handler.ServeHTTP(recPlain, reqPlain)
+	if recPlain.Code != http.StatusOK {
+		t.Fatalf("expected 200 on plain push, got %d: %s", recPlain.Code, recPlain.Body.String())
+	}
+	var plainRes ingest.PushResult
+	_ = json.Unmarshal(recPlain.Body.Bytes(), &plainRes)
+	if plainRes.Event.Status != domain.EventStatusSkipped {
+		t.Fatalf("expected promo text skipped, got %s", plainRes.Event.Status)
+	}
+}
+
+func TestEmailIngestCSVWorkflowAndExport(t *testing.T) {
+	_, handler, apiKey := newTestAPIServer(t)
+
+	// 1. Ingest email with valid API key -> recorded (1500 JPY Ichiran Ramen)
+	reqEmail := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/email", bytes.NewBufferString(`{"from":"info@paypay.ne.jp","subject":"お支払い完了","body":"一蘭で1500円","message_id":"<api-email-1>"}`))
+	reqEmail.Header.Set("Content-Type", "application/json")
+	reqEmail.Header.Set("X-API-Key", apiKey)
+	recEmail := httptest.NewRecorder()
+	handler.ServeHTTP(recEmail, reqEmail)
+	if recEmail.Code != http.StatusOK {
+		t.Fatalf("expected 200 on email ingest, got %d: %s", recEmail.Code, recEmail.Body.String())
+	}
+	var emailRes ingest.PushResult
+	_ = json.Unmarshal(recEmail.Body.Bytes(), &emailRes)
+	if emailRes.Event.Status != domain.EventStatusRecorded || emailRes.Transaction == nil {
+		t.Fatalf("expected email recorded, got %+v", emailRes)
+	}
+
+	// 2. List CSV profiles
+	reqProf := httptest.NewRequest(http.MethodGet, "/api/v1/csv/profiles", nil)
+	recProf := httptest.NewRecorder()
+	handler.ServeHTTP(recProf, reqProf)
+	if recProf.Code != http.StatusOK {
+		t.Fatalf("expected 200 on list csv profiles, got %d", recProf.Code)
+	}
+	var profs []domain.CSVProfile
+	_ = json.Unmarshal(recProf.Body.Bytes(), &profs)
+	if len(profs) < 4 {
+		t.Fatalf("expected >=4 seeded csv profiles, got %d", len(profs))
+	}
+
+	// 3. Preview CSV with generic profile
+	csvPayload := map[string]string{
+		"profile_id": "csv_generic",
+		"csv_text":   "Date,Merchant,Amount\n2026-12-01,Amazon JP,3200\n",
+	}
+	b, _ := json.Marshal(csvPayload)
+	reqPrev := httptest.NewRequest(http.MethodPost, "/api/v1/csv/preview", bytes.NewReader(b))
+	reqPrev.Header.Set("Content-Type", "application/json")
+	recPrev := httptest.NewRecorder()
+	handler.ServeHTTP(recPrev, reqPrev)
+	if recPrev.Code != http.StatusOK {
+		t.Fatalf("expected 200 on csv preview, got %d: %s", recPrev.Code, recPrev.Body.String())
+	}
+	var prev csvimport.PreviewResponse
+	_ = json.Unmarshal(recPrev.Body.Bytes(), &prev)
+	if prev.Summary.New != 1 || len(prev.Rows) != 1 {
+		t.Fatalf("expected 1 new row, got %+v", prev.Summary)
+	}
+
+	// 4. Commit CSV
+	commitBody, _ := json.Marshal(csvimport.CommitRequest{
+		ProfileID: "csv_generic",
+		Rows: []csvimport.CommitRow{
+			{
+				RowNumber:     prev.Rows[0].RowNumber,
+				Action:        csvimport.ActionImportNew,
+				OccurredAt:    prev.Rows[0].OccurredAt,
+				Merchant:      prev.Rows[0].Merchant,
+				Amount:        prev.Rows[0].Amount,
+				Currency:      prev.Rows[0].Currency,
+				PaymentMethod: prev.Rows[0].PaymentMethod,
+				CategoryID:    prev.Rows[0].CategoryID,
+				RawLine:       prev.Rows[0].RawLine,
+			},
+		},
+	})
+	reqCommit := httptest.NewRequest(http.MethodPost, "/api/v1/csv/commit", bytes.NewReader(commitBody))
+	reqCommit.Header.Set("Content-Type", "application/json")
+	recCommit := httptest.NewRecorder()
+	handler.ServeHTTP(recCommit, reqCommit)
+	if recCommit.Code != http.StatusOK {
+		t.Fatalf("expected 200 on csv commit, got %d: %s", recCommit.Code, recCommit.Body.String())
+	}
+
+	// 5. Export transactions CSV
+	reqExp := httptest.NewRequest(http.MethodGet, "/api/v1/transactions/export", nil)
+	recExp := httptest.NewRecorder()
+	handler.ServeHTTP(recExp, reqExp)
+	if recExp.Code != http.StatusOK {
+		t.Fatalf("expected 200 on export, got %d", recExp.Code)
+	}
+	csvOut := recExp.Body.String()
+	if !strings.Contains(csvOut, "Ichiran Ramen") || !strings.Contains(csvOut, "Amazon JP") {
+		t.Fatalf("expected exported CSV to include both transactions, got:\n%s", csvOut)
+	}
+}
+
+func TestQuickParseAndReportEndpoints(t *testing.T) {
+	_, handler, _ := newTestAPIServer(t)
+
+	// 1. Parse natural text
+	reqParse := httptest.NewRequest(http.MethodPost, "/api/v1/parse/text", bytes.NewBufferString(`{"text":"頭先吉野家 650 PayPay"}`))
+	reqParse.Header.Set("Content-Type", "application/json")
+	recParse := httptest.NewRecorder()
+	handler.ServeHTTP(recParse, reqParse)
+	if recParse.Code != http.StatusOK {
+		t.Fatalf("expected 200 on parse/text, got %d: %s", recParse.Code, recParse.Body.String())
+	}
+	var parsed ingest.QuickParseResult
+	_ = json.Unmarshal(recParse.Body.Bytes(), &parsed)
+	if parsed.Amount <= 0 {
+		t.Fatalf("expected positive amount from parse/text, got %+v", parsed)
+	}
+
+	// 2. Save report settings
+	repBody := `{"daily":{"enabled":true,"time":"22:00","use_ai_summary":false,"channel_ids":["ch_1"]},"weekly":{"enabled":false,"time":"21:00","day_of_week":0,"use_ai_summary":true,"channel_ids":[]},"monthly":{"enabled":false,"time":"09:00","day_of_month":1,"use_ai_summary":true,"channel_ids":[]}}`
+	reqRepSet := httptest.NewRequest(http.MethodPut, "/api/v1/settings/reports", bytes.NewBufferString(repBody))
+	reqRepSet.Header.Set("Content-Type", "application/json")
+	recRepSet := httptest.NewRecorder()
+	handler.ServeHTTP(recRepSet, reqRepSet)
+	if recRepSet.Code != http.StatusOK {
+		t.Fatalf("expected 200 on settings/reports, got %d: %s", recRepSet.Code, recRepSet.Body.String())
+	}
+
+	// 3. Preview report
+	reqPrev := httptest.NewRequest(http.MethodPost, "/api/v1/reports/preview", bytes.NewBufferString(`{"period":"daily","use_ai":false}`))
+	reqPrev.Header.Set("Content-Type", "application/json")
+	recPrev := httptest.NewRecorder()
+	handler.ServeHTTP(recPrev, reqPrev)
+	if recPrev.Code != http.StatusOK {
+		t.Fatalf("expected 200 on reports/preview, got %d: %s", recPrev.Code, recPrev.Body.String())
+	}
+	if !strings.Contains(recPrev.Body.String(), "MoneyEasy 日報") {
+		t.Fatalf("expected daily report preview title, got %s", recPrev.Body.String())
+	}
+
+	// 4. Health returns version
+	reqHealth := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	recHealth := httptest.NewRecorder()
+	handler.ServeHTTP(recHealth, reqHealth)
+	if recHealth.Code != http.StatusOK || !strings.Contains(recHealth.Body.String(), `"version"`) {
+		t.Fatalf("expected health to return version, got %d: %s", recHealth.Code, recHealth.Body.String())
+	}
+}

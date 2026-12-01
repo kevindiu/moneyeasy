@@ -1,0 +1,308 @@
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, FileSpreadsheet, Upload } from 'lucide-react';
+import { api } from '../api/client';
+import type { CSVActionType, CSVPreviewResponse, CSVProfile, Category } from '../types';
+import { formatMoney } from './DashboardPage';
+
+interface CSVImportPageProps {
+  categories: Category[];
+  onRefreshAll: () => void;
+}
+
+export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefreshAll }) => {
+  const [profiles, setProfiles] = useState<CSVProfile[]>([]);
+  const [profileId, setProfileId] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [csvText, setCsvText] = useState('');
+  const [preview, setPreview] = useState<CSVPreviewResponse | null>(null);
+  const [actions, setActions] = useState<Record<number, CSVActionType>>({});
+  const [rowCats, setRowCats] = useState<Record<number, string>>({});
+  const [loading, setLoading] = useState(false);
+  const [committing, setCommitting] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api.listCSVProfiles().then((list) => {
+      setProfiles(list);
+      if (list.length > 0 && !profileId) {
+        setProfileId(list[0].id);
+      }
+    });
+  }, [profileId]);
+
+  const handlePreview = async () => {
+    if (!profileId) return;
+    setLoading(true);
+    setError('');
+    setMsg('');
+    try {
+      const res = file
+        ? await api.previewCSVFile(profileId, file)
+        : await api.previewCSVText(profileId, csvText);
+      setPreview(res);
+      const initActions: Record<number, CSVActionType> = {};
+      const initCats: Record<number, string> = {};
+      res.rows.forEach((r) => {
+        initActions[r.row_number] = r.suggested_action;
+        initCats[r.row_number] = r.category_id;
+      });
+      setActions(initActions);
+      setRowCats(initCats);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '解析失敗');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCommit = async () => {
+    if (!preview) return;
+    setCommitting(true);
+    setError('');
+    try {
+      const res = await api.commitCSV({
+        profile_id: preview.profile_id,
+        rows: preview.rows.map((r) => ({
+          row_number: r.row_number,
+          action: actions[r.row_number] || r.suggested_action,
+          occurred_at: r.occurred_at,
+          merchant: r.merchant,
+          amount: r.amount,
+          currency: r.currency,
+          payment_method: r.payment_method,
+          category_id: rowCats[r.row_number] || r.category_id,
+          matched_transaction_id: r.matched_transaction?.id,
+          raw_line: r.raw_line,
+        })),
+      });
+      setMsg(
+        `✅ 匯入完成：新增 ${res.imported_count} 筆、對數 ${res.reconciled_count} 筆、略過 ${res.skipped_count} 筆`,
+      );
+      setPreview(null);
+      setFile(null);
+      setCsvText('');
+      onRefreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '匯入失敗');
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-xl font-bold text-white">CSV 匯入及對數</h1>
+        <p className="text-xs text-slate-400">
+          支援 PayPay / 信用卡 CSV（自動偵測 Shift-JIS / UTF-8），自動核對原有 Push/Email 交易
+        </p>
+      </div>
+
+      {error && (
+        <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-300 text-sm">
+          {error}
+        </div>
+      )}
+      {msg && (
+        <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-sm flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{msg}</span>
+        </div>
+      )}
+
+      {/* Upload & Profile Selection */}
+      <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">CSV 格式設定 (Profile)</label>
+            <select
+              value={profileId}
+              onChange={(e) => setProfileId(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+            >
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.payment_method || p.currency})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">上傳 CSV 檔案</label>
+            <label className="flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-slate-950 border border-dashed border-slate-700 hover:border-emerald-500 text-sm text-slate-300 cursor-pointer">
+              <Upload className="w-4 h-4 text-emerald-400" />
+              <span className="truncate">{file ? file.name : '揀選 .csv 檔案'}</span>
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                onChange={(e) => setFile(e.target.files?.[0] || null)}
+                className="hidden"
+              />
+            </label>
+          </div>
+        </div>
+
+        {!file && (
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">或者直接貼上 CSV 內容測試</label>
+            <textarea
+              rows={3}
+              placeholder="取引日,取引内容,出金金額（円）,取引先&#10;2026/12/01 12:30:00,支払い,850,セブン-イレブン"
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+            />
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2">
+          {file && (
+            <button
+              type="button"
+              onClick={() => setFile(null)}
+              className="px-3 py-2 rounded-xl bg-slate-800 text-xs text-slate-300"
+            >
+              清除檔案
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={loading || (!file && !csvText.trim())}
+            onClick={handlePreview}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 disabled:opacity-50"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            {loading ? '分析中...' : '預覽對數'}
+          </button>
+        </div>
+      </div>
+
+      {/* Preview Results */}
+      {preview && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
+              <div className="text-xs text-slate-400">新交易 (New)</div>
+              <div className="text-xl font-bold text-emerald-400">{preview.summary.new}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
+              <div className="text-xs text-slate-400">自動對數 (Reconciled)</div>
+              <div className="text-xl font-bold text-sky-400">{preview.summary.reconciled}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
+              <div className="text-xs text-slate-400">疑似重覆</div>
+              <div className="text-xl font-bold text-amber-400">
+                {preview.summary.possible_duplicate}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
+              <div className="text-xs text-slate-400">已略過 (非消費)</div>
+              <div className="text-xl font-bold text-slate-400">{preview.summary.skipped}</div>
+            </div>
+          </div>
+
+          <div className="text-xs text-slate-400">
+            偵測編碼：<span className="text-slate-200 font-mono">{preview.detected_encoding}</span> · 格式：
+            {preview.profile_name}
+          </div>
+
+          <div className="rounded-2xl bg-slate-900 border border-slate-800 divide-y divide-slate-800">
+            {preview.rows.map((r) => {
+              const act = actions[r.row_number] || r.suggested_action;
+              return (
+                <div key={r.row_number} className="p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-slate-500">#{r.row_number}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                            r.status === 'new'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : r.status === 'reconciled'
+                                ? 'bg-sky-500/15 text-sky-300'
+                                : r.status === 'possible_duplicate'
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {r.status}
+                        </span>
+                        <span className="text-sm font-semibold text-white truncate">
+                          {r.merchant || '(無商戶名)'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">
+                        {r.date_raw || new Date(r.occurred_at).toLocaleDateString('zh-HK')}
+                        {r.skip_reason && <span className="ml-2 text-slate-500">· {r.skip_reason}</span>}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {r.amount > 0 && (
+                        <span className="text-sm font-bold text-white tabular-nums">
+                          {formatMoney(r.amount, r.currency)}
+                        </span>
+                      )}
+                      <select
+                        value={act}
+                        onChange={(e) =>
+                          setActions({ ...actions, [r.row_number]: e.target.value as CSVActionType })
+                        }
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                      >
+                        {r.amount > 0 && <option value="import_new">匯入新數</option>}
+                        {r.matched_transaction && <option value="reconcile">合併對數</option>}
+                        <option value="skip">略過</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {act === 'import_new' && (
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-slate-400">分類：</span>
+                      <select
+                        value={rowCats[r.row_number] || r.category_id}
+                        onChange={(e) =>
+                          setRowCats({ ...rowCats, [r.row_number]: e.target.value })
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200"
+                      >
+                        {categories.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.icon} {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {r.matched_transaction && (
+                    <div className="p-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-sky-300">
+                      匹配現有交易：{r.matched_transaction.merchant} ·{' '}
+                      {formatMoney(r.matched_transaction.amount, r.matched_transaction.currency)} (
+                      {r.matched_transaction.source} ·{' '}
+                      {new Date(r.matched_transaction.occurred_at).toLocaleDateString('zh-HK')})
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={committing}
+              onClick={handleCommit}
+              className="px-5 py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400 disabled:opacity-50"
+            >
+              {committing ? '處理中...' : '確認匯入及對數'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

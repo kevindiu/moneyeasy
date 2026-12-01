@@ -1,0 +1,321 @@
+package csvimport
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/kevindiu/moneyeasy/internal/db"
+	"github.com/kevindiu/moneyeasy/internal/domain"
+	"github.com/kevindiu/moneyeasy/internal/ingest"
+	"github.com/kevindiu/moneyeasy/internal/notify"
+)
+
+type RowStatus string
+
+const (
+	StatusNew               RowStatus = "new"
+	StatusReconciled        RowStatus = "reconciled"
+	StatusPossibleDuplicate RowStatus = "possible_duplicate"
+	StatusSkipped           RowStatus = "skipped"
+)
+
+type ActionType string
+
+const (
+	ActionImportNew ActionType = "import_new"
+	ActionReconcile ActionType = "reconcile"
+	ActionSkip      ActionType = "skip"
+)
+
+// PreviewRow holds one parsed CSV row with its reconciliation match and suggested action.
+type PreviewRow struct {
+	RowNumber          int                 `json:"row_number"`
+	DateRaw            string              `json:"date_raw"`
+	OccurredAt         time.Time           `json:"occurred_at"`
+	Merchant           string              `json:"merchant"`
+	Amount             float64             `json:"amount"`
+	Currency           string              `json:"currency"`
+	PaymentMethod      string              `json:"payment_method"`
+	CategoryID         string              `json:"category_id"`
+	Status             RowStatus           `json:"status"`
+	SuggestedAction    ActionType          `json:"suggested_action"`
+	SkipReason         string              `json:"skip_reason,omitempty"`
+	RawLine            string              `json:"raw_line"`
+	MatchedTransaction *domain.Transaction `json:"matched_transaction,omitempty"`
+}
+
+// PreviewSummary counts rows per status.
+type PreviewSummary struct {
+	Total             int `json:"total"`
+	New               int `json:"new"`
+	Reconciled        int `json:"reconciled"`
+	PossibleDuplicate int `json:"possible_duplicate"`
+	Skipped           int `json:"skipped"`
+}
+
+// PreviewResponse is returned by POST /api/v1/csv/preview.
+type PreviewResponse struct {
+	ProfileID        string         `json:"profile_id"`
+	ProfileName      string         `json:"profile_name"`
+	DetectedEncoding string         `json:"detected_encoding"`
+	Summary          PreviewSummary `json:"summary"`
+	Rows             []PreviewRow   `json:"rows"`
+}
+
+// CommitRow represents the user's confirmed decision for a single row.
+type CommitRow struct {
+	RowNumber            int        `json:"row_number"`
+	Action               ActionType `json:"action"`
+	OccurredAt           time.Time  `json:"occurred_at"`
+	Merchant             string     `json:"merchant"`
+	Amount               float64    `json:"amount"`
+	Currency             string     `json:"currency"`
+	PaymentMethod        string     `json:"payment_method"`
+	CategoryID           string     `json:"category_id"`
+	MatchedTransactionID string     `json:"matched_transaction_id,omitempty"`
+	RawLine              string     `json:"raw_line"`
+	Note                 string     `json:"note,omitempty"`
+}
+
+type CommitRequest struct {
+	ProfileID string      `json:"profile_id"`
+	Rows      []CommitRow `json:"rows"`
+}
+
+type CommitResponse struct {
+	ImportedCount   int `json:"imported_count"`
+	ReconciledCount int `json:"reconciled_count"`
+	SkippedCount    int `json:"skipped_count"`
+}
+
+// Preview parses a CSV file and compares every row against existing transactions.
+func Preview(ctx context.Context, store *db.Store, raw []byte, profileID string) (*PreviewResponse, error) {
+	profile, err := store.GetCSVProfile(ctx, profileID)
+	if err != nil {
+		return nil, fmt.Errorf("load csv profile: %w", err)
+	}
+	settings, err := store.GetAllSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := store.ListRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cats, err := store.ListCategories(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	loc := time.UTC
+	if settings.General.Timezone != "" {
+		if l, err := time.LoadLocation(settings.General.Timezone); err == nil {
+			loc = l
+		}
+	}
+
+	parsed, detectedEnc, err := ParseCSV(raw, *profile, loc)
+	if err != nil {
+		return nil, err
+	}
+
+	windowDays := settings.Dedup.CSVWindowDays
+	if windowDays < 0 {
+		windowDays = 3
+	}
+	window := time.Duration(windowDays)*24*time.Hour + 12*time.Hour
+
+	defaultCatID := "cat_other"
+	if len(cats) > 0 {
+		hasOther := false
+		for _, c := range cats {
+			if c.ID == "cat_other" {
+				hasOther = true
+				break
+			}
+		}
+		if !hasOther {
+			defaultCatID = cats[0].ID
+		}
+	}
+
+	resp := &PreviewResponse{
+		ProfileID:        profile.ID,
+		ProfileName:      profile.Name,
+		DetectedEncoding: detectedEnc,
+		Rows:             make([]PreviewRow, 0, len(parsed)),
+	}
+
+	for _, r := range parsed {
+		resp.Summary.Total++
+		pr := PreviewRow{
+			RowNumber:     r.RowNumber,
+			DateRaw:       r.DateRaw,
+			OccurredAt:    r.OccurredAt,
+			Merchant:      r.Merchant,
+			Amount:        r.Amount,
+			Currency:      r.Currency,
+			PaymentMethod: profile.PaymentMethod,
+			CategoryID:    defaultCatID,
+			RawLine:       r.RawLine,
+		}
+
+		if r.Skipped {
+			pr.Status = StatusSkipped
+			pr.SuggestedAction = ActionSkip
+			pr.SkipReason = r.SkipReason
+			resp.Summary.Skipped++
+			resp.Rows = append(resp.Rows, pr)
+			continue
+		}
+
+		if ruleCat, rulePM, ok := ingest.EvaluateCategorizeRules(rules, "all", r.Merchant, r.RawLine); ok {
+			if ruleCat != "" {
+				pr.CategoryID = ruleCat
+			}
+			if rulePM != "" {
+				pr.PaymentMethod = rulePM
+			}
+		}
+
+		candidates, err := store.FindTransactionsInWindow(ctx, r.Amount, r.Currency, r.OccurredAt, window)
+		if err == nil && len(candidates) > 0 {
+			best := pickBestMatch(candidates, r, loc)
+			pr.MatchedTransaction = &best
+			if isStrongMatch(best, r, loc) {
+				pr.Status = StatusReconciled
+				pr.SuggestedAction = ActionReconcile
+				resp.Summary.Reconciled++
+			} else {
+				pr.Status = StatusPossibleDuplicate
+				pr.SuggestedAction = ActionReconcile
+				resp.Summary.PossibleDuplicate++
+			}
+			resp.Rows = append(resp.Rows, pr)
+			continue
+		}
+
+		pr.Status = StatusNew
+		pr.SuggestedAction = ActionImportNew
+		resp.Summary.New++
+		resp.Rows = append(resp.Rows, pr)
+	}
+
+	return resp, nil
+}
+
+// Commit applies the user's confirmed CSV actions to the database and sends a summary notification.
+func Commit(ctx context.Context, store *db.Store, dispatcher *notify.Dispatcher, req CommitRequest) (*CommitResponse, error) {
+	profileName := req.ProfileID
+	if prof, err := store.GetCSVProfile(ctx, req.ProfileID); err == nil {
+		profileName = prof.Name
+	}
+
+	res := &CommitResponse{}
+	for _, row := range req.Rows {
+		hash := hashCSVRow(req.ProfileID, row.RawLine, row.RowNumber)
+		switch row.Action {
+		case ActionImportNew:
+			if row.Amount <= 0 {
+				res.SkippedCount++
+				continue
+			}
+			tx := &domain.Transaction{
+				Amount:        row.Amount,
+				Currency:      row.Currency,
+				Merchant:      strings.TrimSpace(row.Merchant),
+				CategoryID:    row.CategoryID,
+				PaymentMethod: strings.TrimSpace(row.PaymentMethod),
+				OccurredAt:    row.OccurredAt,
+				Source:        "csv",
+				IsReconciled:  true,
+				Note:          strings.TrimSpace(row.Note),
+			}
+			if err := store.CreateTransaction(ctx, tx); err != nil {
+				return nil, err
+			}
+			txID := tx.ID
+			_ = store.CreateRawEvent(ctx, &domain.RawEvent{
+				Source:        "csv",
+				AppName:       profileName,
+				RawPayload:    row.RawLine,
+				DedupHash:     hash,
+				Status:        domain.EventStatusRecorded,
+				Confidence:    1,
+				TransactionID: &txID,
+			})
+			res.ImportedCount++
+
+		case ActionReconcile:
+			if row.MatchedTransactionID != "" {
+				if _, err := store.MarkTransactionReconciled(ctx, row.MatchedTransactionID, "CSV對數: "+profileName); err != nil {
+					return nil, err
+				}
+				txID := row.MatchedTransactionID
+				_ = store.CreateRawEvent(ctx, &domain.RawEvent{
+					Source:        "csv",
+					AppName:       profileName,
+					RawPayload:    row.RawLine,
+					DedupHash:     hash,
+					Status:        domain.EventStatusReconciled,
+					SkipReason:    "CSV 已核對原有交易",
+					Confidence:    1,
+					TransactionID: &txID,
+				})
+				res.ReconciledCount++
+			} else {
+				res.SkippedCount++
+			}
+
+		default:
+			res.SkippedCount++
+		}
+	}
+
+	if dispatcher != nil && (res.ImportedCount > 0 || res.ReconciledCount > 0) {
+		dispatcher.DispatchAsync(notify.NotificationEvent{
+			Type:    notify.EventCSVImported,
+			Title:   fmt.Sprintf("📊 CSV 匯入及對數完成 (%s)", profileName),
+			Message: fmt.Sprintf("新增：%d 筆\n已對數：%d 筆\n略過：%d 筆", res.ImportedCount, res.ReconciledCount, res.SkippedCount),
+		})
+	}
+
+	return res, nil
+}
+
+func pickBestMatch(candidates []domain.Transaction, row ParsedRow, loc *time.Location) domain.Transaction {
+	for _, c := range candidates {
+		if isStrongMatch(c, row, loc) {
+			return c
+		}
+	}
+	return candidates[0]
+}
+
+func isStrongMatch(tx domain.Transaction, row ParsedRow, loc *time.Location) bool {
+	sameDay := tx.OccurredAt.In(loc).Format("2006-01-02") == row.OccurredAt.In(loc).Format("2006-01-02")
+	if sameDay {
+		return true
+	}
+	a := normalizeMerchant(tx.Merchant)
+	b := normalizeMerchant(row.Merchant)
+	if a != "" && b != "" && (strings.Contains(a, b) || strings.Contains(b, a)) {
+		return true
+	}
+	return false
+}
+
+func normalizeMerchant(s string) string {
+	repl := strings.NewReplacer(" ", "", "　", "", "-", "", "－", "", "・", "", "_", "")
+	return strings.ToLower(repl.Replace(strings.TrimSpace(s)))
+}
+
+func hashCSVRow(profileID, rawLine string, rowNum int) string {
+	h := sha256.New()
+	h.Write([]byte(fmt.Sprintf("%s|%d|%s", profileID, rowNum, rawLine)))
+	return hex.EncodeToString(h.Sum(nil))
+}

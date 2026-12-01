@@ -1,0 +1,10 @@
+.git
+.github
+data
+*.db
+*.db-shm
+*.db-wal
+.env
+moneyeasy
+web/node_modules
+web/dist

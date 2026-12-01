@@ -1,0 +1,240 @@
+package domain
+
+import "time"
+
+// Category represents an expense category.
+type Category struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Icon          string    `json:"icon"`
+	Color         string    `json:"color"`
+	BudgetMonthly float64   `json:"budget_monthly"`
+	SortOrder     int       `json:"sort_order"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// Transaction represents a recorded expense.
+type Transaction struct {
+	ID            string    `json:"id"`
+	Amount        float64   `json:"amount"`
+	Currency      string    `json:"currency"`
+	Merchant      string    `json:"merchant"`
+	CategoryID    string    `json:"category_id"`
+	CategoryName  string    `json:"category_name,omitempty"`
+	CategoryIcon  string    `json:"category_icon,omitempty"`
+	CategoryColor string    `json:"category_color,omitempty"`
+	PaymentMethod string    `json:"payment_method"`
+	OccurredAt    time.Time `json:"occurred_at"`
+	Source        string    `json:"source"`
+	IsReconciled  bool      `json:"is_reconciled"`
+	Note          string    `json:"note"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// RawEventStatus defines the processing outcome of an ingested event.
+type RawEventStatus string
+
+const (
+	EventStatusPending     RawEventStatus = "pending"
+	EventStatusRecorded    RawEventStatus = "recorded"
+	EventStatusSkipped     RawEventStatus = "skipped"
+	EventStatusDuplicate   RawEventStatus = "duplicate"
+	EventStatusReconciled  RawEventStatus = "reconciled"
+	EventStatusNeedsReview RawEventStatus = "needs_review"
+)
+
+// RawEvent stores every incoming push/email/csv item before or after processing.
+type RawEvent struct {
+	ID            string         `json:"id"`
+	Source        string         `json:"source"`
+	AppName       string         `json:"app_name"`
+	RawPayload    string         `json:"raw_payload"`
+	DedupHash     string         `json:"dedup_hash"`
+	Status        RawEventStatus `json:"status"`
+	LLMProvider   string         `json:"llm_provider"`
+	LLMResultJSON string         `json:"llm_result_json"`
+	SkipReason    string         `json:"skip_reason"`
+	Confidence    float64        `json:"confidence"`
+	TransactionID *string        `json:"transaction_id"`
+	CreatedAt     time.Time      `json:"created_at"`
+	ProcessedAt   *time.Time     `json:"processed_at"`
+}
+
+// RuleAction defines what happens when a rule matches.
+type RuleAction struct {
+	CategoryID    string `json:"category_id,omitempty"`
+	PaymentMethod string `json:"payment_method,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+// Rule represents a configurable filter or auto-categorization rule.
+type Rule struct {
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Scope     string     `json:"scope"`     // push, email, all
+	RuleType  string     `json:"rule_type"` // keyword_blacklist, app_whitelist, app_blacklist, categorize
+	Pattern   string     `json:"pattern"`
+	MatchType string     `json:"match_type"` // contains, exact, regex
+	Action    RuleAction `json:"action"`
+	Priority  int        `json:"priority"`
+	Enabled   bool       `json:"enabled"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+// ChannelConfig holds channel-specific configuration.
+type ChannelConfig struct {
+	// Telegram
+	BotToken string `json:"bot_token,omitempty"`
+	ChatID   string `json:"chat_id,omitempty"`
+	// Webhook
+	URL    string `json:"url,omitempty"`
+	Secret string `json:"secret,omitempty"`
+	// Options
+	IgnoreRuleSkips bool `json:"ignore_rule_skips,omitempty"`
+	InteractiveBot  bool `json:"interactive_bot,omitempty"`
+}
+
+// NotificationChannel defines an outbound notification destination.
+type NotificationChannel struct {
+	ID        string        `json:"id"`
+	Name      string        `json:"name"`
+	Type      string        `json:"type"` // telegram, webhook
+	Config    ChannelConfig `json:"config"`
+	Events    []string      `json:"events"` // expense.recorded, event.skipped, event.duplicate, event.needs_review
+	Enabled   bool          `json:"enabled"`
+	CreatedAt time.Time     `json:"created_at"`
+}
+
+// GeneralSettings holds currency, timezone, and payment methods.
+type GeneralSettings struct {
+	DefaultCurrency string   `json:"default_currency"`
+	Timezone        string   `json:"timezone"`
+	PaymentMethods  []string `json:"payment_methods"`
+}
+
+// LLMSettings configures the active LLM provider and extraction prompt.
+type LLMSettings struct {
+	Provider            string  `json:"provider"` // gemini, openai, anthropic, openai_compatible
+	Model               string  `json:"model"`
+	APIKey              string  `json:"api_key"`
+	BaseURL             string  `json:"base_url"`
+	ConfidenceThreshold float64 `json:"confidence_threshold"`
+	CustomInstructions  string  `json:"custom_instructions"`
+}
+
+// DedupSettings configures duplicate detection windows.
+type DedupSettings struct {
+	PushEmailWindowMinutes int  `json:"push_email_window_minutes"`
+	CSVWindowDays          int  `json:"csv_window_days"`
+	EnableFuzzyMerchant    bool `json:"enable_fuzzy_merchant"`
+}
+
+// SecuritySettings holds API key configuration for ingestion endpoints.
+type SecuritySettings struct {
+	APIKey string `json:"api_key"`
+}
+
+// EmailSettings holds IMAP polling and email ingestion filter configuration.
+type EmailSettings struct {
+	IMAPEnabled         bool       `json:"imap_enabled"`
+	IMAPHost            string     `json:"imap_host"`
+	IMAPPort            int        `json:"imap_port"`
+	IMAPUsername        string     `json:"imap_username"`
+	IMAPPassword        string     `json:"imap_password"`
+	IMAPFolder          string     `json:"imap_folder"`
+	PollIntervalMinutes int        `json:"poll_interval_minutes"`
+	SenderWhitelist     []string   `json:"sender_whitelist"`
+	SubjectKeywords     []string   `json:"subject_keywords"`
+	LastUID             uint32     `json:"last_uid"`
+	LastSyncAt          *time.Time `json:"last_sync_at,omitempty"`
+	LastError           string     `json:"last_error,omitempty"`
+}
+
+// CSVProfile defines column mapping and encoding for importing CSV exports.
+type CSVProfile struct {
+	ID                string    `json:"id"`
+	Name              string    `json:"name"`
+	Encoding          string    `json:"encoding"` // auto, utf-8, shift-jis
+	Delimiter         string    `json:"delimiter"`
+	SkipRows          int       `json:"skip_rows"`
+	DateColumn        string    `json:"date_column"`
+	MerchantColumn    string    `json:"merchant_column"`
+	AmountColumn      string    `json:"amount_column"`
+	TypeColumn        string    `json:"type_column"`
+	ExpenseTypeValues string    `json:"expense_type_values"`
+	Currency          string    `json:"currency"`
+	PaymentMethod     string    `json:"payment_method"`
+	SignMode          string    `json:"sign_mode"` // positive_expense, negative_expense
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+// ReportScheduleConfig configures one periodic report (daily/weekly/monthly) and its target channels.
+type ReportScheduleConfig struct {
+	Enabled      bool     `json:"enabled"`
+	Time         string   `json:"time"`         // "HH:MM" in user timezone
+	DayOfWeek    int      `json:"day_of_week"`  // 0=Sun..6=Sat (weekly)
+	DayOfMonth   int      `json:"day_of_month"` // 1..28 (monthly)
+	UseAISummary bool     `json:"use_ai_summary"`
+	ChannelIDs   []string `json:"channel_ids"`
+	LastSentKey  string   `json:"last_sent_key,omitempty"`
+}
+
+// ReportSettings configures daily, weekly, and monthly expense reports.
+type ReportSettings struct {
+	Daily   ReportScheduleConfig `json:"daily"`
+	Weekly  ReportScheduleConfig `json:"weekly"`
+	Monthly ReportScheduleConfig `json:"monthly"`
+}
+
+// AllSettings aggregates all typed settings sections.
+type AllSettings struct {
+	General  GeneralSettings  `json:"general"`
+	LLM      LLMSettings      `json:"llm"`
+	Dedup    DedupSettings    `json:"dedup"`
+	Email    EmailSettings    `json:"email"`
+	Reports  ReportSettings   `json:"reports"`
+	Security SecuritySettings `json:"security"`
+}
+
+// CategorySpend summarizes spending per category for a month.
+type CategorySpend struct {
+	CategoryID    string  `json:"category_id"`
+	CategoryName  string  `json:"category_name"`
+	CategoryIcon  string  `json:"category_icon"`
+	CategoryColor string  `json:"category_color"`
+	BudgetMonthly float64 `json:"budget_monthly"`
+	TotalAmount   float64 `json:"total_amount"`
+	Count         int     `json:"count"`
+}
+
+// DailySpend represents spending on a single day.
+type DailySpend struct {
+	Date        string  `json:"date"`
+	TotalAmount float64 `json:"total_amount"`
+	Count       int     `json:"count"`
+}
+
+// DashboardSummary holds aggregated metrics for the Dashboard UI.
+type DashboardSummary struct {
+	Month              string          `json:"month"`
+	Currency           string          `json:"currency"`
+	TotalAmount        float64         `json:"total_amount"`
+	TransactionCount   int             `json:"transaction_count"`
+	NeedsReviewCount   int             `json:"needs_review_count"`
+	SkippedCount       int             `json:"skipped_count"`
+	CategoryBreakdown  []CategorySpend `json:"category_breakdown"`
+	DailyTrend         []DailySpend    `json:"daily_trend"`
+	RecentTransactions []Transaction   `json:"recent_transactions"`
+}
+
+// ConfigExport represents a full portable backup of settings, categories, rules, and channels.
+type ConfigExport struct {
+	Version     int                   `json:"version"`
+	ExportedAt  time.Time             `json:"exported_at"`
+	Categories  []Category            `json:"categories"`
+	Rules       []Rule                `json:"rules"`
+	Channels    []NotificationChannel `json:"channels"`
+	CSVProfiles []CSVProfile          `json:"csv_profiles"`
+	Settings    AllSettings           `json:"settings"`
+}

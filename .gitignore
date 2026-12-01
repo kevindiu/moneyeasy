@@ -1,0 +1,14 @@
+# Data & Env
+data/
+*.db
+*.db-shm
+*.db-wal
+.env
+
+# Binaries
+moneyeasy
+/tmp/
+
+# Frontend
+web/node_modules/
+web/dist/

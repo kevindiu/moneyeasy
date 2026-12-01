@@ -1,0 +1,139 @@
+package csvimport
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/kevindiu/moneyeasy/internal/db"
+	"github.com/kevindiu/moneyeasy/internal/domain"
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/transform"
+)
+
+func toShiftJIS(t *testing.T, utf8Str string) []byte {
+	t.Helper()
+	r := transform.NewReader(bytes.NewBufferString(utf8Str), japanese.ShiftJIS.NewEncoder())
+	b, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("encode shift-jis: %v", err)
+	}
+	return b
+}
+
+func newCSVTestStore(t *testing.T) *db.Store {
+	t.Helper()
+	store, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open memory store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func TestShiftJISPayPayCSVPreviewAndCommit(t *testing.T) {
+	store := newCSVTestStore(t)
+	ctx := context.Background()
+
+	// Seed an existing Push transaction matching row 1 (850 JPY at 7-Eleven on 2026-12-01)
+	loc, _ := time.LoadLocation("Asia/Tokyo")
+	existingTx := &domain.Transaction{
+		Amount:        850,
+		Currency:      "JPY",
+		Merchant:      "セブン-イレブン",
+		CategoryID:    "cat_konbini",
+		PaymentMethod: "PayPay",
+		OccurredAt:    time.Date(2026, 12, 1, 12, 30, 0, 0, loc).UTC(),
+		Source:        "push",
+		IsReconciled:  false,
+	}
+	if err := store.CreateTransaction(ctx, existingTx); err != nil {
+		t.Fatalf("CreateTransaction: %v", err)
+	}
+
+	// Also seed a transaction 2 days earlier with same amount 1200 but different merchant -> possible_duplicate
+	dupCand := &domain.Transaction{
+		Amount:        1200,
+		Currency:      "JPY",
+		Merchant:      "Starbucks",
+		CategoryID:    "cat_food",
+		PaymentMethod: "PayPay",
+		OccurredAt:    time.Date(2026, 11, 29, 10, 0, 0, 0, loc).UTC(),
+		Source:        "manual",
+	}
+	if err := store.CreateTransaction(ctx, dupCand); err != nil {
+		t.Fatalf("CreateTransaction dupCand: %v", err)
+	}
+
+	csvUTF8 := "取引日,取引内容,出金金額（円）,取引先\n" +
+		"2026/12/01 12:31:00,支払い,\"850\",セブン-イレブン\n" +
+		"2026/12/01 15:00:00,チャージ,5000,銀行口座\n" +
+		"2026/12/01 18:20:00,支払い,1200,ラーメン一蘭\n" +
+		"2026/12/01 20:00:00,支払い,420,ローソン\n"
+
+	sjisBytes := toShiftJIS(t, csvUTF8)
+
+	preview, err := Preview(ctx, store, sjisBytes, "csv_paypay_jp")
+	if err != nil {
+		t.Fatalf("Preview error: %v", err)
+	}
+	if preview.DetectedEncoding != "shift-jis" {
+		t.Fatalf("expected shift-jis detected, got %s", preview.DetectedEncoding)
+	}
+	if preview.Summary.Total != 4 || preview.Summary.Reconciled != 1 || preview.Summary.Skipped != 1 || preview.Summary.PossibleDuplicate != 1 || preview.Summary.New != 1 {
+		t.Fatalf("unexpected preview summary: %+v", preview.Summary)
+	}
+
+	// Verify Lawson row got categorized to cat_konbini via default rule
+	lawsonRow := preview.Rows[3]
+	if lawsonRow.Status != StatusNew || lawsonRow.CategoryID != "cat_konbini" {
+		t.Fatalf("expected Lawson row new + cat_konbini, got status=%s cat=%s", lawsonRow.Status, lawsonRow.CategoryID)
+	}
+
+	// Commit preview actions (override possible_duplicate to import_new, keep others)
+	commitRows := make([]CommitRow, 0, len(preview.Rows))
+	for _, r := range preview.Rows {
+		act := r.SuggestedAction
+		if r.Status == StatusPossibleDuplicate {
+			act = ActionImportNew
+		}
+		var matchedID string
+		if r.MatchedTransaction != nil {
+			matchedID = r.MatchedTransaction.ID
+		}
+		commitRows = append(commitRows, CommitRow{
+			RowNumber:            r.RowNumber,
+			Action:               act,
+			OccurredAt:           r.OccurredAt,
+			Merchant:             r.Merchant,
+			Amount:               r.Amount,
+			Currency:             r.Currency,
+			PaymentMethod:        r.PaymentMethod,
+			CategoryID:           r.CategoryID,
+			MatchedTransactionID: matchedID,
+			RawLine:              r.RawLine,
+		})
+	}
+
+	commitRes, err := Commit(ctx, store, nil, CommitRequest{
+		ProfileID: "csv_paypay_jp",
+		Rows:      commitRows,
+	})
+	if err != nil {
+		t.Fatalf("Commit error: %v", err)
+	}
+	if commitRes.ImportedCount != 2 || commitRes.ReconciledCount != 1 || commitRes.SkippedCount != 1 {
+		t.Fatalf("unexpected commit result: %+v", commitRes)
+	}
+
+	// Existing Push tx should now be marked IsReconciled=true
+	reloaded, err := store.GetTransaction(ctx, existingTx.ID)
+	if err != nil {
+		t.Fatalf("GetTransaction: %v", err)
+	}
+	if !reloaded.IsReconciled {
+		t.Fatalf("expected existingTx.IsReconciled=true after CSV commit")
+	}
+}

@@ -1,0 +1,684 @@
+package ingest
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/kevindiu/moneyeasy/internal/db"
+	"github.com/kevindiu/moneyeasy/internal/domain"
+	"github.com/kevindiu/moneyeasy/internal/llm"
+	"github.com/kevindiu/moneyeasy/internal/notify"
+)
+
+// PushInput represents an incoming push notification payload (JSON or plain text).
+type PushInput struct {
+	App        string `json:"app"`
+	AppName    string `json:"app_name"`
+	Title      string `json:"title"`
+	Body       string `json:"body"`
+	Text       string `json:"text"`
+	ReceivedAt string `json:"received_at"`
+	DeviceID   string `json:"device_id"`
+	RawPayload string `json:"-"`
+}
+
+// EmailInput represents an incoming email webhook or IMAP message.
+type EmailInput struct {
+	From       string `json:"from"`
+	Subject    string `json:"subject"`
+	Body       string `json:"body"`
+	Text       string `json:"text"`
+	HTML       string `json:"html"`
+	MessageID  string `json:"message_id"`
+	ReceivedAt string `json:"received_at"`
+	RawPayload string `json:"-"`
+}
+
+// ForceRecordInput allows rescuing any non-recorded RawEvent into a Transaction.
+type ForceRecordInput struct {
+	Amount        float64 `json:"amount"`
+	Currency      string  `json:"currency"`
+	Merchant      string  `json:"merchant"`
+	CategoryID    string  `json:"category_id"`
+	PaymentMethod string  `json:"payment_method"`
+	OccurredAt    string  `json:"occurred_at"`
+	Note          string  `json:"note"`
+}
+
+// PushResult summarizes the outcome of processing an incoming push event.
+type PushResult struct {
+	Event       *domain.RawEvent    `json:"event"`
+	Transaction *domain.Transaction `json:"transaction,omitempty"`
+}
+
+// LLMFactory creates an LLM Provider from settings (injectable for testing).
+type LLMFactory func(cfg domain.LLMSettings) (llm.Provider, error)
+
+// Pipeline orchestrates ingestion: RawEvent -> PreFilter -> LLM -> Dedup -> Categorize -> Store -> Notify.
+type Pipeline struct {
+	store      *db.Store
+	dispatcher *notify.Dispatcher
+	llmFactory LLMFactory
+}
+
+func NewPipeline(store *db.Store, dispatcher *notify.Dispatcher) *Pipeline {
+	return &Pipeline{
+		store:      store,
+		dispatcher: dispatcher,
+		llmFactory: llm.NewProvider,
+	}
+}
+
+// SetLLMFactory overrides the default LLM factory (useful in tests).
+func (p *Pipeline) SetLLMFactory(fn LLMFactory) {
+	p.llmFactory = fn
+}
+
+type incomingEvent struct {
+	Source         string
+	AppOrSender    string
+	TitleOrSubject string
+	Body           string
+	CombinedText   string
+	RawPayload     string
+	DedupHash      string
+	ReceivedAtRaw  string
+	HardWindow     time.Duration
+	EmailSubject   string
+}
+
+func (p *Pipeline) ProcessPush(ctx context.Context, in PushInput) (*PushResult, error) {
+	appName := strings.TrimSpace(in.App)
+	if appName == "" {
+		appName = strings.TrimSpace(in.AppName)
+	}
+	combinedText := buildCombinedText(in)
+	if combinedText == "" {
+		return nil, fmt.Errorf("empty push payload")
+	}
+	rawPayload := in.RawPayload
+	if rawPayload == "" {
+		b, _ := json.Marshal(in)
+		rawPayload = string(b)
+	}
+	return p.processEvent(ctx, incomingEvent{
+		Source:         "push",
+		AppOrSender:    appName,
+		TitleOrSubject: in.Title,
+		Body:           in.Body,
+		CombinedText:   combinedText,
+		RawPayload:     rawPayload,
+		DedupHash:      hashPayload("push", appName, combinedText),
+		ReceivedAtRaw:  in.ReceivedAt,
+	})
+}
+
+func (p *Pipeline) ProcessEmail(ctx context.Context, in EmailInput) (*PushResult, error) {
+	from := strings.TrimSpace(in.From)
+	subject := strings.TrimSpace(in.Subject)
+	body := strings.TrimSpace(in.Body)
+	if body == "" {
+		body = strings.TrimSpace(in.Text)
+	}
+	if body == "" && strings.TrimSpace(in.HTML) != "" {
+		body = stripHTMLTags(in.HTML)
+	}
+	parts := make([]string, 0, 3)
+	if from != "" {
+		parts = append(parts, "From: "+from)
+	}
+	if subject != "" {
+		parts = append(parts, "Subject: "+subject)
+	}
+	if body != "" {
+		parts = append(parts, body)
+	}
+	combinedText := strings.TrimSpace(strings.Join(parts, "\n"))
+	if combinedText == "" {
+		return nil, fmt.Errorf("empty email payload")
+	}
+
+	rawPayload := in.RawPayload
+	if rawPayload == "" {
+		b, _ := json.Marshal(in)
+		rawPayload = string(b)
+	}
+
+	hashSeed := combinedText
+	hardWindow := time.Duration(0)
+	if strings.TrimSpace(in.MessageID) != "" {
+		hashSeed = strings.TrimSpace(in.MessageID)
+		hardWindow = 30 * 24 * time.Hour
+	}
+
+	return p.processEvent(ctx, incomingEvent{
+		Source:         "email",
+		AppOrSender:    from,
+		TitleOrSubject: subject,
+		Body:           body,
+		CombinedText:   combinedText,
+		RawPayload:     rawPayload,
+		DedupHash:      hashPayload("email", from, hashSeed),
+		ReceivedAtRaw:  in.ReceivedAt,
+		HardWindow:     hardWindow,
+		EmailSubject:   subject,
+	})
+}
+
+func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushResult, error) {
+	settings, err := p.store.GetAllSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	loc := loadLocation(settings.General.Timezone)
+	receivedAt := parseFlexibleTime(in.ReceivedAtRaw, loc, time.Now().UTC())
+
+	ev := &domain.RawEvent{
+		Source:     in.Source,
+		AppName:    in.AppOrSender,
+		RawPayload: in.RawPayload,
+		DedupHash:  in.DedupHash,
+		Status:     domain.EventStatusPending,
+	}
+	if err := p.store.CreateRawEvent(ctx, ev); err != nil {
+		return nil, err
+	}
+
+	// 1. Hard dedup (identical payload or Message-ID within configured window)
+	pushWindow := time.Duration(maxInt(settings.Dedup.PushEmailWindowMinutes, 1)) * time.Minute
+	hardWindow := in.HardWindow
+	if hardWindow <= 0 {
+		hardWindow = pushWindow
+	}
+	if existing, err := p.store.FindRecentEventByHash(ctx, ev.ID, in.DedupHash, hardWindow); err == nil && existing != nil {
+		ev.Status = domain.EventStatusDuplicate
+		ev.SkipReason = "Duplicate raw payload of event " + existing.ID
+		ev.TransactionID = existing.TransactionID
+		_ = p.store.UpdateRawEvent(ctx, ev)
+		p.notify(notify.NotificationEvent{
+			Type:     notify.EventDuplicate,
+			Title:    "🔁 重覆通知已略過",
+			Message:  fmt.Sprintf("來源：%s\n內容：%s", appLabel(in.AppOrSender), truncate(in.CombinedText, 120)),
+			RawEvent: ev,
+		})
+		return &PushResult{Event: ev}, nil
+	}
+
+	// 2. Email-specific sender whitelist / subject keyword filter
+	if in.Source == "email" {
+		if skip, reason := checkEmailWhitelist(settings.Email, in.AppOrSender, in.EmailSubject); skip {
+			ev.Status = domain.EventStatusSkipped
+			ev.SkipReason = reason
+			_ = p.store.UpdateRawEvent(ctx, ev)
+			p.notify(notify.NotificationEvent{
+				Type:     notify.EventSkipped,
+				Title:    "⏭️ Email 已按篩選設定略過",
+				Message:  fmt.Sprintf("原因：%s\n寄件人：%s\n主旨：%s", reason, in.AppOrSender, truncate(in.EmailSubject, 100)),
+				RuleSkip: true,
+				RawEvent: ev,
+			})
+			return &PushResult{Event: ev}, nil
+		}
+	}
+
+	// 3. Configurable pre-LLM filter rules (whitelist / blacklist / keyword blacklist)
+	rules, err := p.store.ListRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if skip, reason := EvaluatePreFilters(rules, in.Source, in.AppOrSender, in.CombinedText); skip {
+		ev.Status = domain.EventStatusSkipped
+		ev.SkipReason = reason
+		_ = p.store.UpdateRawEvent(ctx, ev)
+		p.notify(notify.NotificationEvent{
+			Type:     notify.EventSkipped,
+			Title:    "⏭️ 通知已按規則略過",
+			Message:  fmt.Sprintf("原因：%s\n內容：%s", reason, truncate(in.CombinedText, 120)),
+			RuleSkip: true,
+			RawEvent: ev,
+		})
+		return &PushResult{Event: ev}, nil
+	}
+
+	// 4. Load LLM config (with env var fallback if DB key is empty)
+	llmCfg := applyLLMEnvFallback(settings.LLM)
+	provider, err := p.llmFactory(llmCfg)
+	if err != nil {
+		return p.markNeedsReview(ctx, ev, "", "LLM 未設定或設定有誤: "+err.Error(), 0, nil)
+	}
+	ev.LLMProvider = provider.Name()
+
+	cats, err := p.store.ListCategories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	catNames := make([]string, 0, len(cats))
+	for _, c := range cats {
+		catNames = append(catNames, c.Name)
+	}
+
+	res, err := provider.ExtractExpense(ctx, llm.ExtractRequest{
+		Source:             in.Source,
+		AppName:            in.AppOrSender,
+		Title:              in.TitleOrSubject,
+		Body:               in.Body,
+		RawText:            in.CombinedText,
+		ReceivedAt:         receivedAt,
+		DefaultCurrency:    settings.General.DefaultCurrency,
+		Timezone:           settings.General.Timezone,
+		Categories:         catNames,
+		PaymentMethods:     settings.General.PaymentMethods,
+		CustomInstructions: llmCfg.CustomInstructions,
+	})
+	if err != nil {
+		return p.markNeedsReview(ctx, ev, "", "LLM 解析失敗: "+err.Error(), 0, nil)
+	}
+
+	resBytes, _ := json.Marshal(res)
+	ev.LLMResultJSON = string(resBytes)
+	ev.Confidence = res.Confidence
+
+	// 5. LLM judged as non-expense
+	if !res.IsExpense || res.Amount <= 0 {
+		reason := res.Reason
+		if reason == "" {
+			reason = "LLM 判定為非消費通知"
+		}
+		ev.Status = domain.EventStatusSkipped
+		ev.SkipReason = reason
+		_ = p.store.UpdateRawEvent(ctx, ev)
+		p.notify(notify.NotificationEvent{
+			Type:     notify.EventSkipped,
+			Title:    "⏭️ LLM 略過非消費通知",
+			Message:  fmt.Sprintf("來源：%s\n原因：%s\n內容：%s", appLabel(in.AppOrSender), reason, truncate(in.CombinedText, 120)),
+			RuleSkip: false,
+			RawEvent: ev,
+		})
+		return &PushResult{Event: ev}, nil
+	}
+
+	// 6. Low confidence -> needs review
+	threshold := llmCfg.ConfidenceThreshold
+	if threshold <= 0 {
+		threshold = 0.7
+	}
+	if res.Confidence < threshold {
+		return p.markNeedsReview(ctx, ev, ev.LLMResultJSON, fmt.Sprintf("LLM 信心度較低 (%.2f < %.2f): %s", res.Confidence, threshold, res.Reason), res.Confidence, res)
+	}
+
+	// 7. Cross-source reconciliation & fuzzy duplicate detection
+	occurredAt := parseFlexibleTime(res.OccurredAt, loc, receivedAt)
+	currency := strings.ToUpper(strings.TrimSpace(res.Currency))
+	if currency == "" {
+		currency = settings.General.DefaultCurrency
+		if currency == "" {
+			currency = "JPY"
+		}
+	}
+
+	if dupTx, err := p.store.FindDuplicateTransaction(ctx, res.Amount, currency, occurredAt, pushWindow); err == nil && dupTx != nil {
+		txID := dupTx.ID
+		ev.TransactionID = &txID
+		if !strings.EqualFold(dupTx.Source, in.Source) {
+			updatedTx, recErr := p.store.MarkTransactionReconciled(ctx, dupTx.ID, "Reconciled via "+in.Source)
+			if recErr == nil && updatedTx != nil {
+				dupTx = updatedTx
+			}
+			ev.Status = domain.EventStatusReconciled
+			ev.SkipReason = fmt.Sprintf("已與原有 %s 交易自動對數 (%s %.0f %s)", dupTx.Source, dupTx.Merchant, dupTx.Amount, dupTx.Currency)
+			_ = p.store.UpdateRawEvent(ctx, ev)
+			p.notify(notify.NotificationEvent{
+				Type:        notify.EventReconciled,
+				Title:       fmt.Sprintf("🔗 自動對數成功：%s %.0f %s", dupTx.Merchant, dupTx.Amount, dupTx.Currency),
+				Message:     fmt.Sprintf("新來源 %s 已核對原有 %s 紀錄", in.Source, dupTx.Source),
+				Transaction: dupTx,
+				RawEvent:    ev,
+			})
+			return &PushResult{Event: ev, Transaction: dupTx}, nil
+		}
+
+		ev.Status = domain.EventStatusDuplicate
+		ev.SkipReason = fmt.Sprintf("偵測到疑似重覆交易 (%s %s %.0f)", dupTx.Merchant, dupTx.Currency, dupTx.Amount)
+		_ = p.store.UpdateRawEvent(ctx, ev)
+		p.notify(notify.NotificationEvent{
+			Type:        notify.EventDuplicate,
+			Title:       "🔁 偵測到重覆消費已略過",
+			Message:     fmt.Sprintf("%s %.0f %s (%s)", dupTx.Merchant, dupTx.Amount, dupTx.Currency, dupTx.OccurredAt.In(loc).Format("01/02 15:04")),
+			Transaction: dupTx,
+			RawEvent:    ev,
+		})
+		return &PushResult{Event: ev, Transaction: dupTx}, nil
+	}
+
+	// 8. Categorize (rule priority > LLM suggestion > fallback "其他")
+	categoryID := matchCategoryByName(cats, res.CategorySuggestion)
+	paymentMethod := strings.TrimSpace(res.PaymentMethod)
+	if paymentMethod == "" {
+		paymentMethod = in.AppOrSender
+	}
+
+	if ruleCatID, rulePM, ok := EvaluateCategorizeRules(rules, in.Source, res.Merchant, in.CombinedText); ok {
+		if ruleCatID != "" {
+			categoryID = ruleCatID
+		}
+		if rulePM != "" {
+			paymentMethod = rulePM
+		}
+	}
+
+	tx := &domain.Transaction{
+		Amount:        res.Amount,
+		Currency:      currency,
+		Merchant:      strings.TrimSpace(res.Merchant),
+		CategoryID:    categoryID,
+		PaymentMethod: paymentMethod,
+		OccurredAt:    occurredAt,
+		Source:        in.Source,
+		Note:          "",
+	}
+	if tx.Merchant == "" {
+		tx.Merchant = appLabel(in.AppOrSender)
+	}
+	if err := p.store.CreateTransaction(ctx, tx); err != nil {
+		return nil, err
+	}
+
+	txID := tx.ID
+	ev.Status = domain.EventStatusRecorded
+	ev.TransactionID = &txID
+	_ = p.store.UpdateRawEvent(ctx, ev)
+
+	p.notify(notify.NotificationEvent{
+		Type:        notify.EventExpenseRecorded,
+		Title:       fmt.Sprintf("💸 已記帳 (%s)：%s %.0f %s", in.Source, tx.Merchant, tx.Amount, tx.Currency),
+		Message:     fmt.Sprintf("分類：%s %s\n付款：%s\n時間：%s", tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod, tx.OccurredAt.In(loc).Format("2006-01-02 15:04")),
+		Transaction: tx,
+		RawEvent:    ev,
+	})
+
+	return &PushResult{Event: ev, Transaction: tx}, nil
+}
+
+// ForceRecordEvent rescues a skipped, duplicate, or needs_review RawEvent into a recorded Transaction.
+func (p *Pipeline) ForceRecordEvent(ctx context.Context, eventID string, in ForceRecordInput) (*PushResult, error) {
+	ev, err := p.store.GetRawEvent(ctx, eventID)
+	if err != nil {
+		return nil, err
+	}
+	if ev.Status == domain.EventStatusRecorded && ev.TransactionID != nil {
+		tx, err := p.store.GetTransaction(ctx, *ev.TransactionID)
+		if err == nil {
+			return &PushResult{Event: ev, Transaction: tx}, nil
+		}
+	}
+
+	settings, _ := p.store.GetAllSettings(ctx)
+	loc := loadLocation(settings.General.Timezone)
+
+	currency := strings.ToUpper(strings.TrimSpace(in.Currency))
+	if currency == "" {
+		currency = settings.General.DefaultCurrency
+		if currency == "" {
+			currency = "JPY"
+		}
+	}
+	occurredAt := parseFlexibleTime(in.OccurredAt, loc, ev.CreatedAt)
+
+	if in.Amount <= 0 {
+		return nil, fmt.Errorf("amount must be greater than 0")
+	}
+
+	tx := &domain.Transaction{
+		Amount:        in.Amount,
+		Currency:      currency,
+		Merchant:      strings.TrimSpace(in.Merchant),
+		CategoryID:    in.CategoryID,
+		PaymentMethod: strings.TrimSpace(in.PaymentMethod),
+		OccurredAt:    occurredAt,
+		Source:        ev.Source,
+		Note:          strings.TrimSpace(in.Note),
+	}
+	if err := p.store.CreateTransaction(ctx, tx); err != nil {
+		return nil, err
+	}
+
+	txID := tx.ID
+	ev.Status = domain.EventStatusRecorded
+	ev.SkipReason = ""
+	ev.TransactionID = &txID
+	if err := p.store.UpdateRawEvent(ctx, ev); err != nil {
+		return nil, err
+	}
+
+	p.notify(notify.NotificationEvent{
+		Type:        notify.EventExpenseRecorded,
+		Title:       fmt.Sprintf("✅ 已補記帳：%s %.0f %s", tx.Merchant, tx.Amount, tx.Currency),
+		Message:     fmt.Sprintf("分類：%s %s\n付款：%s", tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod),
+		Transaction: tx,
+		RawEvent:    ev,
+	})
+
+	return &PushResult{Event: ev, Transaction: tx}, nil
+}
+
+func (p *Pipeline) markNeedsReview(ctx context.Context, ev *domain.RawEvent, resultJSON, reason string, conf float64, _ *llm.ExtractResult) (*PushResult, error) {
+	ev.Status = domain.EventStatusNeedsReview
+	if resultJSON != "" {
+		ev.LLMResultJSON = resultJSON
+	}
+	ev.SkipReason = reason
+	ev.Confidence = conf
+	_ = p.store.UpdateRawEvent(ctx, ev)
+	p.notify(notify.NotificationEvent{
+		Type:     notify.EventNeedsReview,
+		Title:    "⚠️ 有通知需要人工確認",
+		Message:  fmt.Sprintf("原因：%s\n內容：%s", reason, truncate(ev.RawPayload, 140)),
+		RawEvent: ev,
+	})
+	return &PushResult{Event: ev}, nil
+}
+
+func (p *Pipeline) notify(ev notify.NotificationEvent) {
+	if p.dispatcher != nil {
+		p.dispatcher.DispatchAsync(ev)
+	}
+}
+
+func buildCombinedText(in PushInput) string {
+	parts := make([]string, 0, 3)
+	if t := strings.TrimSpace(in.Title); t != "" {
+		parts = append(parts, t)
+	}
+	if b := strings.TrimSpace(in.Body); b != "" {
+		parts = append(parts, b)
+	}
+	if x := strings.TrimSpace(in.Text); x != "" && x != in.Body {
+		parts = append(parts, x)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func hashPayload(source, appName, text string) string {
+	h := sha256.New()
+	h.Write([]byte(strings.ToLower(source)))
+	h.Write([]byte("|"))
+	h.Write([]byte(strings.ToLower(strings.TrimSpace(appName))))
+	h.Write([]byte("|"))
+	h.Write([]byte(strings.TrimSpace(text)))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func applyLLMEnvFallback(cfg domain.LLMSettings) domain.LLMSettings {
+	if cfg.APIKey != "" {
+		return cfg
+	}
+	switch strings.ToLower(cfg.Provider) {
+	case "gemini", "":
+		if v := os.Getenv("GEMINI_API_KEY"); v != "" {
+			cfg.APIKey = v
+		}
+	case "openai":
+		if v := os.Getenv("OPENAI_API_KEY"); v != "" {
+			cfg.APIKey = v
+		}
+	case "anthropic":
+		if v := os.Getenv("ANTHROPIC_API_KEY"); v != "" {
+			cfg.APIKey = v
+		}
+	}
+	return cfg
+}
+
+func matchCategoryByName(cats []domain.Category, suggestion string) string {
+	suggestion = strings.TrimSpace(suggestion)
+	if suggestion != "" {
+		for _, c := range cats {
+			if strings.EqualFold(c.Name, suggestion) || strings.EqualFold(c.ID, suggestion) {
+				return c.ID
+			}
+		}
+		for _, c := range cats {
+			if strings.Contains(strings.ToLower(c.Name), strings.ToLower(suggestion)) ||
+				strings.Contains(strings.ToLower(suggestion), strings.ToLower(c.Name)) {
+				return c.ID
+			}
+		}
+	}
+	for _, c := range cats {
+		if c.ID == "cat_other" || c.Name == "其他" {
+			return c.ID
+		}
+	}
+	if len(cats) > 0 {
+		return cats[len(cats)-1].ID
+	}
+	return ""
+}
+
+func parseFlexibleTime(raw string, loc *time.Location, fallback time.Time) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fallback
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	layouts := []string{
+		time.RFC3339,
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+		"2006/01/02 15:04:05",
+		"2006/01/02 15:04",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if layout == time.RFC3339 || layout == time.RFC3339Nano {
+			if t, err := time.Parse(layout, raw); err == nil {
+				return t.UTC()
+			}
+		} else {
+			if t, err := time.ParseInLocation(layout, raw, loc); err == nil {
+				return t.UTC()
+			}
+		}
+	}
+	return fallback
+}
+
+func loadLocation(tz string) *time.Location {
+	if tz == "" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+func appLabel(app string) string {
+	if app == "" {
+		return "Push"
+	}
+	return app
+}
+
+func truncate(s string, maxLen int) string {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	return string(runes[:maxLen]) + "…"
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func checkEmailWhitelist(cfg domain.EmailSettings, from, subject string) (bool, string) {
+	if len(cfg.SenderWhitelist) > 0 {
+		fromLower := strings.ToLower(from)
+		matched := false
+		for _, allowed := range cfg.SenderWhitelist {
+			allowed = strings.TrimSpace(strings.ToLower(allowed))
+			if allowed != "" && strings.Contains(fromLower, allowed) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return true, "寄件人唔在白名單內 (" + from + ")"
+		}
+	}
+	if len(cfg.SubjectKeywords) > 0 {
+		subjLower := strings.ToLower(subject)
+		matched := false
+		for _, kw := range cfg.SubjectKeywords {
+			kw = strings.TrimSpace(strings.ToLower(kw))
+			if kw != "" && strings.Contains(subjLower, kw) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return true, "主旨未包含指定關鍵字"
+		}
+	}
+	return false, ""
+}
+
+func stripHTMLTags(htmlStr string) string {
+	var b strings.Builder
+	inTag := false
+	for _, r := range htmlStr {
+		switch r {
+		case '<':
+			inTag = true
+		case '>':
+			inTag = false
+			b.WriteRune(' ')
+		default:
+			if !inTag {
+				b.WriteRune(r)
+			}
+		}
+	}
+	fields := strings.Fields(b.String())
+	return strings.Join(fields, " ")
+}
+
+// IsNotFound checks for store ErrNotFound.
+func IsNotFound(err error) bool {
+	return errors.Is(err, db.ErrNotFound)
+}
