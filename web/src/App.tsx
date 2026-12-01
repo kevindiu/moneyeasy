@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api, setSavedPassword } from './api/client';
 import { QuickAddModal, type QuickAddInitialData, txToInitial } from './components/QuickAddModal';
+import { LOCALE_OPTIONS, type Locale, useI18n } from './i18n';
 import { CSVImportPage } from './pages/CSVImportPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { InboxPage } from './pages/InboxPage';
@@ -21,6 +22,7 @@ import type { AllSettings, Category, RawEvent, Transaction, TxType } from './typ
 type Tab = 'dashboard' | 'transactions' | 'inbox' | 'csv' | 'settings';
 
 export function App() {
+  const { lang, setLang, t } = useI18n();
   const [tab, setTab] = useState<Tab>('dashboard');
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -113,6 +115,7 @@ export function App() {
     payment_method: string;
     occurred_at: string;
     is_reconciled: boolean;
+    tags: string[];
     note: string;
     create_rule?: boolean;
   }) => {
@@ -185,11 +188,11 @@ export function App() {
   }
 
   const navItems: { id: Tab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-    { id: 'dashboard', label: '總覽', icon: LayoutDashboard },
-    { id: 'transactions', label: '交易', icon: ListOrdered },
-    { id: 'inbox', label: 'Inbox', icon: Inbox },
-    { id: 'csv', label: 'CSV對數', icon: FileSpreadsheet },
-    { id: 'settings', label: '設定', icon: Settings },
+    { id: 'dashboard', label: t('nav.dashboard'), icon: LayoutDashboard },
+    { id: 'transactions', label: t('nav.transactions'), icon: ListOrdered },
+    { id: 'inbox', label: t('nav.inbox'), icon: Inbox },
+    { id: 'csv', label: t('nav.csv'), icon: FileSpreadsheet },
+    { id: 'settings', label: t('nav.settings'), icon: Settings },
   ];
 
   return (
@@ -229,12 +232,26 @@ export function App() {
           })}
         </nav>
 
-        <button
-          onClick={openQuickAdd}
-          className="mt-4 w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm shadow-lg shadow-emerald-500/20 transition"
-        >
-          <Plus className="w-4 h-4" /> 手動記數
-        </button>
+        <div className="mt-4 space-y-2">
+          <button
+            onClick={openQuickAdd}
+            className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm shadow-lg shadow-emerald-500/20 transition"
+          >
+            <Plus className="w-4 h-4" /> {t('action.quickAdd')}
+          </button>
+          <select
+            aria-label="Language"
+            value={lang}
+            onChange={(e) => setLang(e.target.value as Locale)}
+            className="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300"
+          >
+            {LOCALE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                🌐 {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </aside>
 
       {/* Mobile Top Bar */}
@@ -248,12 +265,26 @@ export function App() {
             </span>
           )}
         </div>
-        <button
-          onClick={openQuickAdd}
-          className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-500 text-slate-950 text-xs font-semibold"
-        >
-          <Plus className="w-3.5 h-3.5" /> 記數
-        </button>
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Language"
+            value={lang}
+            onChange={(e) => setLang(e.target.value as Locale)}
+            className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300"
+          >
+            {LOCALE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <button
+            onClick={openQuickAdd}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-500 text-slate-950 text-xs font-semibold"
+          >
+            <Plus className="w-3.5 h-3.5" /> {t('action.quickAddShort')}
+          </button>
+        </div>
       </header>
 
       {/* Main Content */}

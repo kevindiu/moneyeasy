@@ -24,6 +24,7 @@ export interface Transaction {
   occurred_at: string;
   source: string;
   is_reconciled: boolean;
+  tags?: string[];
   note: string;
   created_at: string;
   updated_at: string;
@@ -66,11 +67,35 @@ export interface Rule {
   created_at?: string;
 }
 
+export interface NotificationFieldSpec {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'url' | 'number' | 'email' | 'textarea';
+  placeholder?: string;
+  required?: boolean;
+  default?: string;
+}
+
+export interface NotificationTargetMeta {
+  type: string;
+  name: string;
+  description: string;
+  fields: NotificationFieldSpec[];
+}
+
 export interface ChannelConfig {
   bot_token?: string;
   chat_id?: string;
   url?: string;
   secret?: string;
+  payload_template?: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_username?: string;
+  smtp_password?: string;
+  from_email?: string;
+  to_email?: string;
+  params?: Record<string, string>;
   ignore_rule_skips?: boolean;
   interactive_bot?: boolean;
 }
@@ -78,7 +103,7 @@ export interface ChannelConfig {
 export interface NotificationChannel {
   id: string;
   name: string;
-  type: 'telegram' | 'webhook';
+  type: string;
   config: ChannelConfig;
   events: string[];
   enabled: boolean;
@@ -91,8 +116,18 @@ export interface GeneralSettings {
   payment_methods: string[];
 }
 
+export interface LLMProviderMeta {
+  id: string;
+  name: string;
+  description: string;
+  default_model: string;
+  env_var?: string;
+  requires_api_key: boolean;
+  supports_base_url: boolean;
+}
+
 export interface LLMSettings {
-  provider: 'gemini' | 'openai' | 'anthropic' | 'openai_compatible';
+  provider: string;
   model: string;
   api_key: string;
   base_url: string;
@@ -193,6 +228,35 @@ export interface ReportSettings {
   daily: ReportScheduleConfig;
   weekly: ReportScheduleConfig;
   monthly: ReportScheduleConfig;
+  template?: string;
+}
+
+export interface RecurringRule {
+  id: string;
+  name: string;
+  tx_type: TxType;
+  amount: number;
+  currency: string;
+  merchant: string;
+  category_id: string;
+  payment_method: string;
+  tags?: string[];
+  note: string;
+  frequency: 'daily' | 'weekly' | 'monthly';
+  day_of_week: number;
+  day_of_month: number;
+  next_run_date: string;
+  last_run_date?: string;
+  enabled: boolean;
+  created_at?: string;
+}
+
+export interface CSVDetectResult {
+  profile: CSVProfile;
+  detected_encoding: string;
+  headers: string[];
+  sample_rows: string[][];
+  used_llm: boolean;
 }
 
 export interface ReportData {
@@ -260,7 +324,11 @@ export interface DailySpend {
   count: number;
 }
 
+export type DashboardPeriod = 'day' | 'week' | 'month' | 'year';
+
 export interface DashboardSummary {
+  period?: DashboardPeriod;
+  label?: string;
   month: string;
   currency: string;
   total_amount: number;

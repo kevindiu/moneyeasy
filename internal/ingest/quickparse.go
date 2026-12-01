@@ -89,7 +89,7 @@ func (p *Pipeline) ParseNaturalText(ctx context.Context, text string) (*QuickPar
 	now := time.Now().In(loc)
 	defaultCurrency := settings.General.DefaultCurrency
 	if defaultCurrency == "" {
-		defaultCurrency = "JPY"
+		defaultCurrency = "USD"
 	}
 
 	llmCfg := applyLLMEnvFallback(settings.LLM)
@@ -152,7 +152,7 @@ func (p *Pipeline) RecordNaturalText(ctx context.Context, text, source string) (
 		return nil, err
 	}
 	if parsed.Amount <= 0 {
-		return nil, fmt.Errorf("未偵測到有效金額，請試下例如：「拉麵 1200 PayPay」")
+		return nil, fmt.Errorf("未偵測到有效金額，請試下例如：「午餐 85 Credit Card」")
 	}
 	if source == "" {
 		source = "manual"
@@ -200,7 +200,7 @@ func parseNaturalTextFallback(
 ) *QuickParseResult {
 	currency := general.DefaultCurrency
 	if currency == "" {
-		currency = "JPY"
+		currency = "USD"
 	}
 
 	normalized := normalizeFullWidthDigits(text)

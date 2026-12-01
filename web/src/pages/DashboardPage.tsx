@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, Inbox, Plus } from 'lucide-react';
 import { api } from '../api/client';
-import type { DashboardSummary, Transaction, TxType } from '../types';
+import { useI18n } from '../i18n';
+import type { DashboardPeriod, DashboardSummary, Transaction, TxType } from '../types';
 
 interface DashboardPageProps {
   refreshKey: number;
@@ -10,15 +11,18 @@ interface DashboardPageProps {
   onEditTx: (tx: Transaction) => void;
 }
 
-function currentMonthStr(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+function formatLocalYMD(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function shiftMonth(month: string, delta: number): string {
-  const [y, m] = month.split('-').map(Number);
-  const d = new Date(y, m - 1 + delta, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+function shiftAnchor(anchor: string, period: DashboardPeriod, delta: number): string {
+  const [y, m, d] = anchor.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  if (period === 'day') dt.setDate(dt.getDate() + delta);
+  else if (period === 'week') dt.setDate(dt.getDate() + delta * 7);
+  else if (period === 'year') dt.setFullYear(dt.getFullYear() + delta);
+  else dt.setMonth(dt.getMonth() + delta);
+  return formatLocalYMD(dt);
 }
 
 const ZERO_DECIMAL_CURRENCIES = new Set(['JPY', 'KRW', 'TWD', 'VND']);
@@ -75,7 +79,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onOpenQuickAdd,
   onEditTx,
 }) => {
-  const [month, setMonth] = useState(currentMonthStr());
+  const { t } = useI18n();
+  const [period, setPeriod] = useState<DashboardPeriod>('month');
+  const [anchorDate, setAnchorDate] = useState(() => formatLocalYMD(new Date()));
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -84,7 +90,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     let active = true;
     setLoading(true);
     api
-      .getDashboard(month)
+      .getDashboard(period, anchorDate)
       .then((res) => {
         if (active) {
           setSummary(res);
@@ -100,29 +106,62 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return () => {
       active = false;
     };
-  }, [month, refreshKey]);
+  }, [period, anchorDate, refreshKey]);
 
-  const maxDaily = Math.max(1, ...(summary?.daily_trend.map((d) => d.total_amount) || [1]));
+  const maxDaily = Math.max(1, ...(summary?.daily_trend.map((d) => Math.max(0, d.total_amount)) || [1]));
+  const todayYMD = formatLocalYMD(new Date());
+  const displayLabel = summary?.label || (period === 'month' ? anchorDate.slice(0, 7) : period === 'year' ? anchorDate.slice(0, 4) : anchorDate);
 
   return (
     <div className="space-y-5">
-      {/* Month selector */}
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl font-bold text-white">總覽 Dashboard</h1>
-        <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-xl p-1">
-          <button
-            onClick={() => setMonth((m) => shiftMonth(m, -1))}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <span className="px-2.5 text-sm font-medium text-slate-200 tabular-nums">{month}</span>
-          <button
-            onClick={() => setMonth((m) => shiftMonth(m, 1))}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
+      {/* Period Switcher + Date Navigator */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <h1 className="text-xl font-bold text-white">{t('dashboard.title')}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-0.5 bg-slate-900 border border-slate-800 rounded-xl p-1">
+            {(['day', 'week', 'month', 'year'] as DashboardPeriod[]).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setPeriod(p)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                  period === p
+                    ? 'bg-emerald-500 text-slate-950 font-semibold'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {t(`dashboard.period.${p}`)}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-xl p-1">
+            <button
+              type="button"
+              onClick={() => setAnchorDate((a) => shiftAnchor(a, period, -1))}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="px-2 text-xs sm:text-sm font-medium text-slate-200 tabular-nums whitespace-nowrap">
+              {displayLabel}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAnchorDate((a) => shiftAnchor(a, period, 1))}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+          {anchorDate !== todayYMD && (
+            <button
+              type="button"
+              onClick={() => setAnchorDate(todayYMD)}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-emerald-300 hover:border-emerald-500/40"
+            >
+              {t('dashboard.today')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -152,7 +191,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       {/* KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         <div className="col-span-2 sm:col-span-1 p-4 rounded-2xl bg-gradient-to-br from-emerald-950/80 to-slate-900 border border-emerald-500/20">
-          <div className="text-xs text-emerald-300/80 font-medium">本月淨支出</div>
+          <div className="text-xs text-emerald-300/80 font-medium">{t(`dashboard.spend.${period}`)}</div>
           <div className="mt-1 text-2xl sm:text-3xl font-bold text-white tabular-nums">
             {loading ? '...' : formatMoney(summary?.total_amount || 0, summary?.currency || 'USD')}
           </div>
@@ -204,14 +243,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       {summary && summary.daily_trend.length > 0 && (
         <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-200">每日支出趨勢</h2>
-            <span className="text-xs text-slate-500">{month}</span>
+            <h2 className="text-sm font-semibold text-slate-200">{t(`dashboard.trend.${period}`)}</h2>
+            <span className="text-xs text-slate-500">{displayLabel}</span>
           </div>
           <div className="flex items-end gap-1 h-24">
-            {summary.daily_trend.map((d) => {
+            {summary.daily_trend.map((d, idx) => {
               const barAmt = Math.max(0, d.total_amount);
               const pct = Math.max(4, Math.round((barAmt / maxDaily) * 100));
-              const dayNum = d.date.slice(-2);
+              const tickLabel =
+                period === 'day'
+                  ? idx % 4 === 0
+                    ? d.date.slice(0, 2)
+                    : ''
+                  : period === 'week'
+                    ? d.date.slice(5)
+                    : period === 'year'
+                      ? String(Number(d.date.slice(-2)))
+                      : Number(d.date.slice(-2)) % 5 === 0
+                        ? String(Number(d.date.slice(-2)))
+                        : '';
               return (
                 <div
                   key={d.date}
@@ -226,8 +276,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     }`}
                     style={{ height: barAmt > 0 ? `${pct}%` : '3px' }}
                   />
-                  {Number(dayNum) % 5 === 0 && (
-                    <span className="text-[9px] text-slate-500 mt-1">{Number(dayNum)}</span>
+                  {tickLabel && (
+                    <span className="text-[9px] text-slate-500 mt-1">{tickLabel}</span>
                   )}
                 </div>
               );
@@ -305,7 +355,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </button>
         </div>
         {!summary || summary.recent_transactions.length === 0 ? (
-          <p className="text-sm text-slate-500 py-4 text-center">未有交易，撳右下角 + 手動記數或由 iOS Shortcut 轉發通知</p>
+          <p className="text-sm text-slate-500 py-4 text-center">未有交易，撳右下角 + 手動記數或透過 Push / Email Webhook 自動入數</p>
         ) : (
           <div className="divide-y divide-slate-800/80">
             {summary.recent_transactions.map((tx) => {
@@ -335,6 +385,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <span className="px-1.5 py-0.2 rounded bg-slate-800 text-[10px] uppercase text-slate-400">
                           {tx.source}
                         </span>
+                        {(tx.tags || []).slice(0, 2).map((tg) => (
+                          <span key={tg} className="px-1.5 py-0.2 rounded bg-purple-500/15 text-[10px] text-purple-300">
+                            #{tg}
+                          </span>
+                        ))}
                       </div>
                     </div>
                   </div>

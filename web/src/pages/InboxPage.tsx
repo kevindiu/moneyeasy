@@ -55,9 +55,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   // Simulator state (Push + Email)
   const [showSim, setShowSim] = useState(false);
   const [simType, setSimType] = useState<'push' | 'email'>('push');
-  const [simApp, setSimApp] = useState('PayPay');
-  const [simTitle, setSimTitle] = useState('PayPayでのお支払い');
-  const [simBody, setSimBody] = useState('セブン-イレブンで850円のお支払いが完了しました。');
+  const [simApp, setSimApp] = useState('BankApp');
+  const [simTitle, setSimTitle] = useState('Payment Alert');
+  const [simBody, setSimBody] = useState(
+    `You spent 85.00 ${defaultCurrency || 'USD'} at Starbucks using Credit Card.`,
+  );
   const [simSending, setSimSending] = useState(false);
   const [simMsg, setSimMsg] = useState('');
 
@@ -186,9 +188,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 type="button"
                 onClick={() => {
                   setSimType('push');
-                  setSimApp('PayPay');
-                  setSimTitle('PayPayでのお支払い');
-                  setSimBody('セブン-イレブンで850円のお支払いが完了しました。');
+                  setSimApp('BankApp');
+                  setSimTitle('Payment Alert');
+                  setSimBody(`You spent 85.00 ${defaultCurrency || 'USD'} at Starbucks using Credit Card.`);
                 }}
                 className={`px-2.5 py-1 rounded-lg text-xs ${
                   simType === 'push' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-400'
@@ -200,9 +202,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 type="button"
                 onClick={() => {
                   setSimType('email');
-                  setSimApp('info@paypay.ne.jp');
-                  setSimTitle('【PayPay】お支払い完了のお知らせ');
-                  setSimBody('ご利用日時: 2026/12/01 12:30\n支払い先: セブン-イレブン\n金額: 850円');
+                  setSimApp('alerts@bank.example.com');
+                  setSimTitle('Transaction Receipt');
+                  setSimBody(`Date: 2026-12-01 12:30\nMerchant: Starbucks\nAmount: 85.00 ${defaultCurrency || 'USD'}`);
                 }}
                 className={`px-2.5 py-1 rounded-lg text-xs ${
                   simType === 'email' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-400'
@@ -252,8 +254,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setSimTitle('PayPayキャンペーン');
-                  setSimBody('最大20%戻ってくるお得なクーポン配布中！');
+                  setSimTitle('Special Promo');
+                  setSimBody('Limited time 20% off coupon campaign! Click to claim your discount.');
                 }}
                 className="text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"
               >
@@ -262,8 +264,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setSimTitle(simType === 'email' ? '【PayPay】お支払い完了' : 'PayPayでのお支払い');
-                  setSimBody('セブン-イレブンで850円のお支払いが完了しました。');
+                  setSimTitle(simType === 'email' ? 'Transaction Receipt' : 'Payment Alert');
+                  setSimBody(`You spent 85.00 ${defaultCurrency || 'USD'} at Starbucks using Credit Card.`);
                 }}
                 className="text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"
               >
@@ -329,7 +331,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         {ev.app_name || ev.source}
                       </span>
                       <span className="text-xs text-slate-500">
-                        {new Date(ev.created_at).toLocaleString('zh-HK')}
+                        {new Date(ev.created_at).toLocaleString()}
                       </span>
                       {ev.llm_provider && (
                         <span className="text-[11px] text-slate-500">· {ev.llm_provider}</span>

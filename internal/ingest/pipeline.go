@@ -321,7 +321,7 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 	if currency == "" {
 		currency = settings.General.DefaultCurrency
 		if currency == "" {
-			currency = "JPY"
+			currency = "USD"
 		}
 	}
 
@@ -429,7 +429,7 @@ func (p *Pipeline) ForceRecordEvent(ctx context.Context, eventID string, in Forc
 	if currency == "" {
 		currency = settings.General.DefaultCurrency
 		if currency == "" {
-			currency = "JPY"
+			currency = "USD"
 		}
 	}
 	occurredAt := parseFlexibleTime(in.OccurredAt, loc, ev.CreatedAt)

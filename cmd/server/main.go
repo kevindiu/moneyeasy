@@ -105,6 +105,7 @@ func main() {
 	pipeline := ingest.NewPipeline(store, dispatcher)
 	imapPoller := ingest.NewIMAPPoller(store, pipeline)
 	reportScheduler := report.NewScheduler(store, dispatcher)
+	recurringScheduler := ingest.NewRecurringScheduler(store, dispatcher)
 	tgBot := notify.NewTelegramBotService(store, &botActionsAdapter{
 		store:    store,
 		pipeline: pipeline,
@@ -114,6 +115,7 @@ func main() {
 	defer appCancel()
 	go imapPoller.Start(appCtx)
 	go reportScheduler.Start(appCtx)
+	go recurringScheduler.Start(appCtx)
 	go tgBot.Start(appCtx)
 
 	srv := api.NewServer(store, pipeline, dispatcher, appPassword)

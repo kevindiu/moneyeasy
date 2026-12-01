@@ -12,6 +12,18 @@ import (
 	"github.com/kevindiu/moneyeasy/internal/llm"
 )
 
+// DefaultReportTemplate is the default editable template for daily/weekly/monthly report messages.
+const DefaultReportTemplate = `💰 總支出：{{total_amount}} {{currency}} ({{transaction_count}} 筆)
+{{income_line}}
+{{refund_line}}
+{{delta_line}}
+
+{{top_categories_block}}
+
+{{top_merchants_block}}
+
+{{ai_summary_block}}`
+
 type MerchantSpend struct {
 	Merchant    string  `json:"merchant"`
 	TotalAmount float64 `json:"total_amount"`
@@ -67,7 +79,7 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 
 	currency := settings.General.DefaultCurrency
 	if currency == "" {
-		currency = "JPY"
+		currency = "USD"
 	}
 
 	start, end, prevStart, prevEnd, label, titlePrefix := periodBounds(period, localNow)
@@ -198,7 +210,7 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 		}
 	}
 
-	data.Title, data.Message = formatReportText(titlePrefix, data)
+	data.Title, data.Message = formatReportText(titlePrefix, data, settings.Reports.Template)
 	return data, nil
 }
 
@@ -241,27 +253,29 @@ func periodBounds(period string, localNow time.Time) (start, end, prevStart, pre
 	return start, end, prevStart, prevEnd, label, titlePrefix
 }
 
-func formatReportText(titlePrefix string, d *ReportData) (string, string) {
+func formatReportText(titlePrefix string, d *ReportData, templateOverride string) (string, string) {
 	title := fmt.Sprintf("%s (%s)", titlePrefix, d.Label)
-	var b strings.Builder
 
-	b.WriteString(fmt.Sprintf("💰 總支出：%.0f %s (%d 筆)", d.TotalAmount, d.Currency, d.TransactionCount))
+	incomeLine := ""
 	if d.TotalIncome > 0 {
-		b.WriteString(fmt.Sprintf("\n💵 總收入：%.0f %s（淨結餘 %+.0f %s）", d.TotalIncome, d.Currency, d.TotalIncome-d.TotalAmount, d.Currency))
+		incomeLine = fmt.Sprintf("💵 總收入：%.0f %s（淨結餘 %+.0f %s）", d.TotalIncome, d.Currency, d.TotalIncome-d.TotalAmount, d.Currency)
 	}
+	refundLine := ""
 	if d.TotalRefund > 0 {
-		b.WriteString(fmt.Sprintf("\n↩️ 退款抵銷：%.0f %s", d.TotalRefund, d.Currency))
+		refundLine = fmt.Sprintf("↩️ 退款抵銷：%.0f %s", d.TotalRefund, d.Currency)
 	}
+	deltaLine := ""
 	if d.PrevTotalAmount > 0 {
 		arrow := "📈"
 		if d.DeltaPercent < 0 {
 			arrow = "📉"
 		}
-		b.WriteString(fmt.Sprintf("\n%s 對比上期：%.0f %s (%+.1f%%)", arrow, d.PrevTotalAmount, d.Currency, d.DeltaPercent))
+		deltaLine = fmt.Sprintf("%s 對比上期：%.0f %s (%+.1f%%)", arrow, d.PrevTotalAmount, d.Currency, d.DeltaPercent)
 	}
 
+	var catBlock strings.Builder
 	if len(d.TopCategories) > 0 {
-		b.WriteString("\n\n🏷️ 主要分類：")
+		catBlock.WriteString("🏷️ 主要分類：")
 		limit := len(d.TopCategories)
 		if limit > 5 {
 			limit = 5
@@ -271,23 +285,64 @@ func formatReportText(titlePrefix string, d *ReportData) (string, string) {
 			if c.BudgetMonthly > 0 && d.Period == "monthly" {
 				line += fmt.Sprintf(" [預算 %.0f%%]", (c.TotalAmount/c.BudgetMonthly)*100)
 			}
-			b.WriteString(line)
+			catBlock.WriteString(line)
 		}
 	}
 
+	var merchBlock strings.Builder
 	if len(d.TopMerchants) > 0 {
-		b.WriteString("\n\n🏪 常用商戶 Top 5：")
+		merchBlock.WriteString("🏪 常用商戶 Top 5：")
 		for _, m := range d.TopMerchants {
-			b.WriteString(fmt.Sprintf("\n• %s：%.0f %s (%d次)", m.Merchant, m.TotalAmount, d.Currency, m.Count))
+			merchBlock.WriteString(fmt.Sprintf("\n• %s：%.0f %s (%d次)", m.Merchant, m.TotalAmount, d.Currency, m.Count))
 		}
 	}
 
+	aiBlock := ""
 	if d.AISummary != "" {
-		b.WriteString("\n\n🤖 AI 消費點評：\n")
-		b.WriteString(d.AISummary)
+		aiBlock = "🤖 AI 消費點評：\n" + d.AISummary
 	}
 
-	return title, b.String()
+	tmpl := strings.TrimSpace(templateOverride)
+	if tmpl == "" {
+		tmpl = DefaultReportTemplate
+	}
+
+	rendered := strings.NewReplacer(
+		"{{title}}", title,
+		"{{label}}", d.Label,
+		"{{period}}", d.Period,
+		"{{total_amount}}", fmt.Sprintf("%.0f", d.TotalAmount),
+		"{{total_income}}", fmt.Sprintf("%.0f", d.TotalIncome),
+		"{{total_refund}}", fmt.Sprintf("%.0f", d.TotalRefund),
+		"{{net_amount}}", fmt.Sprintf("%+.0f", d.TotalIncome-d.TotalAmount),
+		"{{currency}}", d.Currency,
+		"{{transaction_count}}", fmt.Sprintf("%d", d.TransactionCount),
+		"{{income_line}}", incomeLine,
+		"{{refund_line}}", refundLine,
+		"{{delta_line}}", deltaLine,
+		"{{top_categories_block}}", catBlock.String(),
+		"{{top_merchants_block}}", merchBlock.String(),
+		"{{ai_summary_block}}", aiBlock,
+	).Replace(tmpl)
+
+	// Collapse redundant empty lines produced by empty optional blocks
+	lines := strings.Split(rendered, "\n")
+	cleaned := make([]string, 0, len(lines))
+	prevBlank := false
+	for _, line := range lines {
+		isBlank := strings.TrimSpace(line) == ""
+		if isBlank {
+			if len(cleaned) == 0 || prevBlank {
+				continue
+			}
+			prevBlank = true
+			cleaned = append(cleaned, "")
+			continue
+		}
+		prevBlank = false
+		cleaned = append(cleaned, line)
+	}
+	return title, strings.TrimSpace(strings.Join(cleaned, "\n"))
 }
 
 func buildAICommentary(ctx context.Context, provider llm.Provider, d *ReportData, promptOverride string) (string, error) {

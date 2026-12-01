@@ -95,6 +95,7 @@ type TransactionFilter struct {
 	CategoryID string
 	Source     string
 	TxType     string
+	Tag        string
 	Query      string
 	Limit      int
 	Offset     int
@@ -124,10 +125,17 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 		where = append(where, "COALESCE(t.tx_type, 'expense') = ?")
 		args = append(args, domain.NormalizeTxType(f.TxType))
 	}
+	if f.Tag != "" {
+		tagNeedle := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(f.Tag), "#")))
+		if tagNeedle != "" {
+			where = append(where, "LOWER(COALESCE(t.tags_json, '[]')) LIKE ?")
+			args = append(args, "%\""+tagNeedle+"\"%")
+		}
+	}
 	if f.Query != "" {
 		q := "%" + strings.ToLower(strings.TrimSpace(f.Query)) + "%"
-		where = append(where, "(LOWER(t.merchant) LIKE ? OR LOWER(t.note) LIKE ? OR LOWER(t.payment_method) LIKE ?)")
-		args = append(args, q, q, q)
+		where = append(where, "(LOWER(t.merchant) LIKE ? OR LOWER(t.note) LIKE ? OR LOWER(t.payment_method) LIKE ? OR LOWER(COALESCE(t.tags_json, '[]')) LIKE ?)")
+		args = append(args, q, q, q, q)
 	}
 
 	limit := f.Limit
@@ -138,7 +146,7 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 	query := fmt.Sprintf(`
 		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
-		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, t.note,
+		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, COALESCE(t.tags_json, '[]'), t.note,
 		       t.created_at, t.updated_at
 		FROM transactions t
 		LEFT JOIN categories c ON t.category_id = c.id
@@ -157,15 +165,17 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 	for rows.Next() {
 		var t domain.Transaction
 		var recInt int
+		var tagsJSON string
 		if err := rows.Scan(
 			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
 			&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
-			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &t.Note,
+			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &tagsJSON, &t.Note,
 			&t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		t.IsReconciled = recInt != 0
+		t.Tags = parseTagsJSON(tagsJSON)
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -176,7 +186,7 @@ func (s *Store) ListTransactionsInRange(ctx context.Context, start, end time.Tim
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
-		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, t.note,
+		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, COALESCE(t.tags_json, '[]'), t.note,
 		       t.created_at, t.updated_at
 		FROM transactions t
 		LEFT JOIN categories c ON t.category_id = c.id
@@ -193,15 +203,17 @@ func (s *Store) ListTransactionsInRange(ctx context.Context, start, end time.Tim
 	for rows.Next() {
 		var t domain.Transaction
 		var recInt int
+		var tagsJSON string
 		if err := rows.Scan(
 			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
 			&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
-			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &t.Note,
+			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &tagsJSON, &t.Note,
 			&t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		t.IsReconciled = recInt != 0
+		t.Tags = parseTagsJSON(tagsJSON)
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -210,10 +222,11 @@ func (s *Store) ListTransactionsInRange(ctx context.Context, start, end time.Tim
 func (s *Store) GetTransaction(ctx context.Context, id string) (*domain.Transaction, error) {
 	var t domain.Transaction
 	var recInt int
+	var tagsJSON string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
-		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, t.note,
+		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, COALESCE(t.tags_json, '[]'), t.note,
 		       t.created_at, t.updated_at
 		FROM transactions t
 		LEFT JOIN categories c ON t.category_id = c.id
@@ -221,7 +234,7 @@ func (s *Store) GetTransaction(ctx context.Context, id string) (*domain.Transact
 	).Scan(
 		&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
 		&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
-		&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &t.Note,
+		&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &tagsJSON, &t.Note,
 		&t.CreatedAt, &t.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -231,6 +244,7 @@ func (s *Store) GetTransaction(ctx context.Context, id string) (*domain.Transact
 		return nil, err
 	}
 	t.IsReconciled = recInt != 0
+	t.Tags = parseTagsJSON(tagsJSON)
 	return &t, nil
 }
 
@@ -240,8 +254,9 @@ func (s *Store) CreateTransaction(ctx context.Context, t *domain.Transaction) er
 		t.ID = "tx_" + uuid.NewString()[:12]
 	}
 	t.TxType = domain.NormalizeTxType(t.TxType)
+	t.Tags = domain.NormalizeTags(t.Tags)
 	if t.Currency == "" {
-		t.Currency = "JPY"
+		t.Currency = "USD"
 	}
 	if t.Source == "" {
 		t.Source = "manual"
@@ -259,12 +274,13 @@ func (s *Store) CreateTransaction(ctx context.Context, t *domain.Transaction) er
 	if t.IsReconciled {
 		recInt = 1
 	}
+	tagsBytes, _ := json.Marshal(t.Tags)
 
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO transactions (id, tx_type, amount, currency, merchant, category_id, payment_method, occurred_at, source, is_reconciled, note, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO transactions (id, tx_type, amount, currency, merchant, category_id, payment_method, occurred_at, source, is_reconciled, tags_json, note, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.TxType, t.Amount, strings.ToUpper(t.Currency), t.Merchant, t.CategoryID, t.PaymentMethod,
-		t.OccurredAt, t.Source, recInt, t.Note, t.CreatedAt, t.UpdatedAt,
+		t.OccurredAt, t.Source, recInt, string(tagsBytes), t.Note, t.CreatedAt, t.UpdatedAt,
 	)
 	if err != nil {
 		return err
@@ -279,17 +295,19 @@ func (s *Store) CreateTransaction(ctx context.Context, t *domain.Transaction) er
 func (s *Store) UpdateTransaction(ctx context.Context, t *domain.Transaction) error {
 	t.UpdatedAt = time.Now().UTC()
 	t.TxType = domain.NormalizeTxType(t.TxType)
+	t.Tags = domain.NormalizeTags(t.Tags)
 	recInt := 0
 	if t.IsReconciled {
 		recInt = 1
 	}
+	tagsBytes, _ := json.Marshal(t.Tags)
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE transactions
 		 SET tx_type = ?, amount = ?, currency = ?, merchant = ?, category_id = ?, payment_method = ?,
-		     occurred_at = ?, is_reconciled = ?, note = ?, updated_at = ?
+		     occurred_at = ?, is_reconciled = ?, tags_json = ?, note = ?, updated_at = ?
 		 WHERE id = ?`,
 		t.TxType, t.Amount, strings.ToUpper(t.Currency), t.Merchant, t.CategoryID, t.PaymentMethod,
-		t.OccurredAt.UTC(), recInt, t.Note, t.UpdatedAt, t.ID,
+		t.OccurredAt.UTC(), recInt, string(tagsBytes), t.Note, t.UpdatedAt, t.ID,
 	)
 	if err != nil {
 		return err
@@ -339,7 +357,7 @@ func (s *Store) FindTransactionsInWindow(ctx context.Context, amount float64, cu
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
-		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, t.note, t.created_at, t.updated_at
+		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, COALESCE(t.tags_json, '[]'), t.note, t.created_at, t.updated_at
 		FROM transactions t
 		LEFT JOIN categories c ON t.category_id = c.id
 		WHERE UPPER(t.currency) = UPPER(?) AND t.occurred_at >= ? AND t.occurred_at <= ?
@@ -355,14 +373,16 @@ func (s *Store) FindTransactionsInWindow(ctx context.Context, amount float64, cu
 	for rows.Next() {
 		var t domain.Transaction
 		var recInt int
+		var tagsJSON string
 		if err := rows.Scan(
 			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
 			&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
-			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &t.Note, &t.CreatedAt, &t.UpdatedAt,
+			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &tagsJSON, &t.Note, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		t.IsReconciled = recInt != 0
+		t.Tags = parseTagsJSON(tagsJSON)
 		if math.Abs(t.Amount-amount) < 0.01 {
 			out = append(out, t)
 		}
@@ -829,7 +849,7 @@ func (s *Store) CreateCSVProfile(ctx context.Context, p *domain.CSVProfile) erro
 		p.Delimiter = ","
 	}
 	if p.Currency == "" {
-		p.Currency = "JPY"
+		p.Currency = "USD"
 	}
 	if p.SignMode == "" {
 		p.SignMode = "positive_expense"
@@ -944,26 +964,30 @@ func (s *Store) RotateAPIKey(ctx context.Context) (string, error) {
 // --- Dashboard ---
 
 func (s *Store) GetDashboard(ctx context.Context, month string) (*domain.DashboardSummary, error) {
+	return s.GetDashboardForPeriod(ctx, "month", month)
+}
+
+// GetDashboardForPeriod computes DashboardSummary for period in {"day", "week", "month", "year"}.
+func (s *Store) GetDashboardForPeriod(ctx context.Context, period, anchor string) (*domain.DashboardSummary, error) {
 	var general domain.GeneralSettings
 	_ = s.GetSetting(ctx, "general", &general)
 	if general.DefaultCurrency == "" {
-		general.DefaultCurrency = "JPY"
+		general.DefaultCurrency = "USD"
 	}
 	loc := loadLocation(general.Timezone)
-	if month == "" {
-		month = time.Now().In(loc).Format("2006-01")
+	now := time.Now().In(loc)
+
+	normPeriod := strings.ToLower(strings.TrimSpace(period))
+	if normPeriod == "" {
+		normPeriod = "month"
 	}
 
-	start, end, err := monthBounds(month, loc)
+	start, end, label, monthStr, bucketMode, err := dashboardBounds(normPeriod, strings.TrimSpace(anchor), loc, now)
 	if err != nil {
-		return nil, fmt.Errorf("invalid month %q: %w", month, err)
+		return nil, err
 	}
 
-	txs, err := s.ListTransactions(ctx, TransactionFilter{
-		Month:    month,
-		Limit:    500,
-		Location: loc,
-	})
+	txs, err := s.ListTransactionsInRange(ctx, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -977,7 +1001,9 @@ func (s *Store) GetDashboard(ctx context.Context, month string) (*domain.Dashboa
 	}
 
 	summary := &domain.DashboardSummary{
-		Month:              month,
+		Period:             normPeriod,
+		Label:              label,
+		Month:              monthStr,
 		Currency:           general.DefaultCurrency,
 		CategoryBreakdown:  make([]domain.CategorySpend, 0),
 		DailyTrend:         make([]domain.DailySpend, 0),
@@ -1033,11 +1059,20 @@ func (s *Store) GetDashboard(ctx context.Context, month string) (*domain.Dashboa
 		cs.TotalAmount += delta
 		cs.Count++
 
-		dayKey := t.OccurredAt.In(loc).Format("2006-01-02")
-		ds, ok := dailyTotals[dayKey]
+		localOcc := t.OccurredAt.In(loc)
+		var bucketKey string
+		switch bucketMode {
+		case "hour":
+			bucketKey = localOcc.Format("15:00")
+		case "month":
+			bucketKey = localOcc.Format("2006-01")
+		default:
+			bucketKey = localOcc.Format("2006-01-02")
+		}
+		ds, ok := dailyTotals[bucketKey]
 		if !ok {
-			ds = &domain.DailySpend{Date: dayKey}
-			dailyTotals[dayKey] = ds
+			ds = &domain.DailySpend{Date: bucketKey}
+			dailyTotals[bucketKey] = ds
 		}
 		ds.TotalAmount += delta
 		ds.Count++
@@ -1056,13 +1091,34 @@ func (s *Store) GetDashboard(ctx context.Context, month string) (*domain.Dashboa
 		}
 	}
 
-	// Build continuous daily series for the month
-	for d := start; d.Before(end); d = d.AddDate(0, 0, 1) {
-		key := d.Format("2006-01-02")
-		if ds, ok := dailyTotals[key]; ok {
-			summary.DailyTrend = append(summary.DailyTrend, *ds)
-		} else {
-			summary.DailyTrend = append(summary.DailyTrend, domain.DailySpend{Date: key})
+	// Build continuous trend series for the selected period
+	switch bucketMode {
+	case "hour":
+		for h := 0; h < 24; h++ {
+			key := fmt.Sprintf("%02d:00", h)
+			if ds, ok := dailyTotals[key]; ok {
+				summary.DailyTrend = append(summary.DailyTrend, *ds)
+			} else {
+				summary.DailyTrend = append(summary.DailyTrend, domain.DailySpend{Date: key})
+			}
+		}
+	case "month":
+		for m := 1; m <= 12; m++ {
+			key := fmt.Sprintf("%04d-%02d", start.Year(), m)
+			if ds, ok := dailyTotals[key]; ok {
+				summary.DailyTrend = append(summary.DailyTrend, *ds)
+			} else {
+				summary.DailyTrend = append(summary.DailyTrend, domain.DailySpend{Date: key})
+			}
+		}
+	default:
+		for d := start; d.Before(end); d = d.AddDate(0, 0, 1) {
+			key := d.Format("2006-01-02")
+			if ds, ok := dailyTotals[key]; ok {
+				summary.DailyTrend = append(summary.DailyTrend, *ds)
+			} else {
+				summary.DailyTrend = append(summary.DailyTrend, domain.DailySpend{Date: key})
+			}
 		}
 	}
 
@@ -1070,6 +1126,69 @@ func (s *Store) GetDashboard(ctx context.Context, month string) (*domain.Dashboa
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM raw_events WHERE status = 'skipped'`).Scan(&summary.SkippedCount)
 
 	return summary, nil
+}
+
+func dashboardBounds(period, anchor string, loc *time.Location, now time.Time) (start, end time.Time, label, monthStr, bucketMode string, err error) {
+	switch period {
+	case "day":
+		ref := now
+		if anchor != "" {
+			if t, parseErr := time.ParseInLocation("2006-01-02", anchor, loc); parseErr == nil {
+				ref = t
+			} else {
+				return time.Time{}, time.Time{}, "", "", "", fmt.Errorf("invalid date %q", anchor)
+			}
+		}
+		start = time.Date(ref.Year(), ref.Month(), ref.Day(), 0, 0, 0, 0, loc)
+		end = start.AddDate(0, 0, 1)
+		return start, end, start.Format("2006-01-02"), start.Format("2006-01"), "hour", nil
+
+	case "week":
+		ref := now
+		if anchor != "" {
+			if t, parseErr := time.ParseInLocation("2006-01-02", anchor, loc); parseErr == nil {
+				ref = t
+			} else {
+				return time.Time{}, time.Time{}, "", "", "", fmt.Errorf("invalid date %q", anchor)
+			}
+		}
+		dayStart := time.Date(ref.Year(), ref.Month(), ref.Day(), 0, 0, 0, 0, loc)
+		// Align week to Monday..Sunday
+		offset := (int(dayStart.Weekday()) + 6) % 7
+		start = dayStart.AddDate(0, 0, -offset)
+		end = start.AddDate(0, 0, 7)
+		weekEnd := start.AddDate(0, 0, 6)
+		label = fmt.Sprintf("%s ~ %s", start.Format("01/02"), weekEnd.Format("01/02"))
+		return start, end, label, start.Format("2006-01"), "day", nil
+
+	case "year":
+		year := now.Year()
+		if anchor != "" {
+			if len(anchor) >= 4 {
+				if t, parseErr := time.ParseInLocation("2006", anchor[:4], loc); parseErr == nil {
+					year = t.Year()
+				} else {
+					return time.Time{}, time.Time{}, "", "", "", fmt.Errorf("invalid year %q", anchor)
+				}
+			}
+		}
+		start = time.Date(year, 1, 1, 0, 0, 0, 0, loc)
+		end = start.AddDate(1, 0, 0)
+		return start, end, fmt.Sprintf("%04d", year), start.Format("2006-01"), "month", nil
+
+	default: // month
+		month := anchor
+		if month == "" {
+			month = now.Format("2006-01")
+		} else if len(month) >= 7 {
+			month = month[:7]
+		}
+		start, end, err = monthBounds(month, loc)
+		if err != nil {
+			return time.Time{}, time.Time{}, "", "", "", fmt.Errorf("invalid month %q: %w", month, err)
+		}
+		return start, end, month, month, "day", nil
+	}
 }
 
 // --- Config Export / Import ---
@@ -1200,4 +1319,129 @@ func loadLocation(tz string) *time.Location {
 		return time.UTC
 	}
 	return loc
+}
+
+func parseTagsJSON(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return []string{}
+	}
+	var tags []string
+	if err := json.Unmarshal([]byte(raw), &tags); err != nil || tags == nil {
+		return []string{}
+	}
+	return domain.NormalizeTags(tags)
+}
+
+// --- Recurring Rules ---
+
+func (s *Store) ListRecurringRules(ctx context.Context) ([]domain.RecurringRule, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, tx_type, amount, currency, merchant, category_id, payment_method,
+		       COALESCE(tags_json, '[]'), note, frequency, day_of_week, day_of_month,
+		       next_run_date, last_run_date, enabled, created_at
+		FROM recurring_rules
+		ORDER BY enabled DESC, next_run_date ASC, created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.RecurringRule, 0)
+	for rows.Next() {
+		var r domain.RecurringRule
+		var tagsJSON string
+		var enInt int
+		if err := rows.Scan(
+			&r.ID, &r.Name, &r.TxType, &r.Amount, &r.Currency, &r.Merchant, &r.CategoryID,
+			&r.PaymentMethod, &tagsJSON, &r.Note, &r.Frequency, &r.DayOfWeek, &r.DayOfMonth,
+			&r.NextRunDate, &r.LastRunDate, &enInt, &r.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		r.Tags = parseTagsJSON(tagsJSON)
+		r.Enabled = enInt != 0
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CreateRecurringRule(ctx context.Context, r *domain.RecurringRule) error {
+	if r.ID == "" {
+		r.ID = "rec_" + uuid.NewString()[:10]
+	}
+	r.TxType = domain.NormalizeTxType(r.TxType)
+	r.Tags = domain.NormalizeTags(r.Tags)
+	if r.Currency == "" {
+		r.Currency = "USD"
+	}
+	if r.Frequency == "" {
+		r.Frequency = "monthly"
+	}
+	if r.NextRunDate == "" {
+		r.NextRunDate = time.Now().UTC().Format("2006-01-02")
+	}
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = time.Now().UTC()
+	}
+	tagsBytes, _ := json.Marshal(r.Tags)
+	enInt := 0
+	if r.Enabled {
+		enInt = 1
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO recurring_rules (
+			id, name, tx_type, amount, currency, merchant, category_id, payment_method,
+			tags_json, note, frequency, day_of_week, day_of_month, next_run_date, last_run_date, enabled, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Name, r.TxType, r.Amount, strings.ToUpper(r.Currency), r.Merchant, r.CategoryID,
+		r.PaymentMethod, string(tagsBytes), r.Note, r.Frequency, r.DayOfWeek, r.DayOfMonth,
+		r.NextRunDate, r.LastRunDate, enInt, r.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) UpdateRecurringRule(ctx context.Context, r *domain.RecurringRule) error {
+	r.TxType = domain.NormalizeTxType(r.TxType)
+	r.Tags = domain.NormalizeTags(r.Tags)
+	if r.Currency == "" {
+		r.Currency = "USD"
+	}
+	if r.Frequency == "" {
+		r.Frequency = "monthly"
+	}
+	tagsBytes, _ := json.Marshal(r.Tags)
+	enInt := 0
+	if r.Enabled {
+		enInt = 1
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE recurring_rules
+		SET name = ?, tx_type = ?, amount = ?, currency = ?, merchant = ?, category_id = ?,
+		    payment_method = ?, tags_json = ?, note = ?, frequency = ?, day_of_week = ?,
+		    day_of_month = ?, next_run_date = ?, last_run_date = ?, enabled = ?
+		WHERE id = ?`,
+		r.Name, r.TxType, r.Amount, strings.ToUpper(r.Currency), r.Merchant, r.CategoryID,
+		r.PaymentMethod, string(tagsBytes), r.Note, r.Frequency, r.DayOfWeek,
+		r.DayOfMonth, r.NextRunDate, r.LastRunDate, enInt, r.ID,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteRecurringRule(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM recurring_rules WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

@@ -1,0 +1,133 @@
+package ingest
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/kevindiu/moneyeasy/internal/db"
+	"github.com/kevindiu/moneyeasy/internal/domain"
+	"github.com/kevindiu/moneyeasy/internal/notify"
+)
+
+// RecurringScheduler automatically creates transactions for due RecurringRules.
+type RecurringScheduler struct {
+	store      *db.Store
+	dispatcher *notify.Dispatcher
+}
+
+func NewRecurringScheduler(store *db.Store, dispatcher *notify.Dispatcher) *RecurringScheduler {
+	return &RecurringScheduler{store: store, dispatcher: dispatcher}
+}
+
+// Start runs a background loop checking for due recurring transactions every 10 minutes.
+func (s *RecurringScheduler) Start(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	// Check shortly after startup
+	_, _ = s.ProcessDue(ctx, time.Now())
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if n, err := s.ProcessDue(ctx, time.Now()); err != nil {
+				log.Printf("recurring: process error: %v", err)
+			} else if n > 0 {
+				log.Printf("recurring: created %d due transaction(s)", n)
+			}
+		}
+	}
+}
+
+// ProcessDue executes all enabled recurring rules whose NextRunDate <= today (in user timezone).
+func (s *RecurringScheduler) ProcessDue(ctx context.Context, now time.Time) (int, error) {
+	settings, err := s.store.GetAllSettings(ctx)
+	if err != nil {
+		return 0, err
+	}
+	loc := loadLocation(settings.General.Timezone)
+	localNow := now.In(loc)
+	todayStr := localNow.Format("2006-01-02")
+
+	rules, err := s.store.ListRecurringRules(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	created := 0
+	for _, r := range rules {
+		if !r.Enabled || r.NextRunDate == "" || r.NextRunDate > todayStr {
+			continue
+		}
+		if r.LastRunDate == todayStr {
+			continue
+		}
+		currency := r.Currency
+		if currency == "" {
+			currency = settings.General.DefaultCurrency
+			if currency == "" {
+				currency = "USD"
+			}
+		}
+		merchant := r.Merchant
+		if merchant == "" {
+			merchant = r.Name
+		}
+		tx := &domain.Transaction{
+			TxType:        domain.NormalizeTxType(r.TxType),
+			Amount:        r.Amount,
+			Currency:      currency,
+			Merchant:      merchant,
+			CategoryID:    r.CategoryID,
+			PaymentMethod: r.PaymentMethod,
+			Tags:          r.Tags,
+			OccurredAt:    localNow.UTC(),
+			Source:        "recurring",
+			Note:          r.Note,
+		}
+		if err := s.store.CreateTransaction(ctx, tx); err != nil {
+			log.Printf("recurring: create tx for rule %s failed: %v", r.Name, err)
+			continue
+		}
+
+		r.LastRunDate = todayStr
+		r.NextRunDate = computeNextRunDate(r, localNow)
+		if err := s.store.UpdateRecurringRule(ctx, &r); err != nil {
+			log.Printf("recurring: update rule %s failed: %v", r.Name, err)
+		}
+
+		if s.dispatcher != nil {
+			s.dispatcher.DispatchAsync(notify.NotificationEvent{
+				Type:        notify.EventExpenseRecorded,
+				Title:       fmt.Sprintf("🔁 固定帳單自動記帳：%s %.0f %s", tx.Merchant, tx.Amount, tx.Currency),
+				Message:     fmt.Sprintf("規則：%s (%s)\n下次執行：%s", r.Name, r.Frequency, r.NextRunDate),
+				Transaction: tx,
+			})
+		}
+		created++
+	}
+	return created, nil
+}
+
+func computeNextRunDate(r domain.RecurringRule, from time.Time) string {
+	loc := from.Location()
+	base := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, loc)
+	switch r.Frequency {
+	case "daily":
+		return base.AddDate(0, 0, 1).Format("2006-01-02")
+	case "weekly":
+		return base.AddDate(0, 0, 7).Format("2006-01-02")
+	default: // monthly
+		nextMonth := base.AddDate(0, 1, 0)
+		day := r.DayOfMonth
+		if day < 1 {
+			day = base.Day()
+		}
+		if day > 28 {
+			day = 28
+		}
+		return time.Date(nextMonth.Year(), nextMonth.Month(), day, 0, 0, 0, 0, loc).Format("2006-01-02")
+	}
+}

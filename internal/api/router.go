@@ -77,6 +77,7 @@ func (s *Server) Router(staticDir string) http.Handler {
 			ui.Delete("/rules/{id}", s.handleDeleteRule)
 			ui.Post("/rules/test", s.handleTestRules)
 
+			ui.Get("/channels/types", s.handleListChannelTypes)
 			ui.Get("/channels", s.handleListChannels)
 			ui.Post("/channels", s.handleCreateChannel)
 			ui.Put("/channels/{id}", s.handleUpdateChannel)
@@ -84,10 +85,20 @@ func (s *Server) Router(staticDir string) http.Handler {
 			ui.Post("/channels/{id}/test", s.handleTestChannel)
 
 			ui.Get("/settings", s.handleGetSettings)
+			ui.Get("/settings/llm/providers", s.handleListLLMProviders)
 			ui.Get("/settings/llm/defaults", s.handleGetLLMDefaults)
 			ui.Post("/settings/llm/test", s.handleTestLLM)
 			ui.Put("/settings/{key}", s.handleUpdateSetting)
 			ui.Post("/settings/security/rotate-key", s.handleRotateAPIKey)
+
+			ui.Get("/reports/template/default", s.handleGetReportTemplateDefault)
+			ui.Post("/csv/detect", s.handleCSVDetect)
+
+			ui.Get("/recurring", s.handleListRecurring)
+			ui.Post("/recurring", s.handleCreateRecurring)
+			ui.Put("/recurring/{id}", s.handleUpdateRecurring)
+			ui.Delete("/recurring/{id}", s.handleDeleteRecurring)
+			ui.Post("/recurring/run", s.handleRunRecurringNow)
 
 			ui.Get("/presets/regions", s.handleListRegionPresets)
 			ui.Post("/presets/regions/apply", s.handleApplyRegionPreset)

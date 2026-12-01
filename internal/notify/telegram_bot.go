@@ -237,7 +237,7 @@ func (b *TelegramBotService) handleMessage(ctx context.Context, token string, ms
 	case text == "/start" || text == "/help":
 		b.sendMessage(ctx, token, chatStr,
 			"👋 MoneyEasy 記帳助手已連線！\n\n"+
-				"直接傳消費訊息即可記數：\n• `拉麵 1200 PayPay`\n• `吉野家 650 現金`\n\n"+
+				"直接傳消費訊息即可記數：\n• `午餐 85 Credit Card`\n• `超市 120 現金`\n• `退款 200`\n\n"+
 				"指令：\n/today — 今日消費\n/week — 本週消費\n/month — 本月消費", nil)
 	case text == "/today":
 		b.replyReport(ctx, token, chatStr, "daily")

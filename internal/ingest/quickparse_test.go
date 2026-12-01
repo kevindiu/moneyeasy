@@ -22,7 +22,7 @@ func TestQuickParseFallbackAndRecord(t *testing.T) {
 	if res.UsedLLM {
 		t.Fatalf("expected UsedLLM=false when no API key is configured")
 	}
-	if res.Amount != 650 || res.Currency != "JPY" || res.PaymentMethod != "PayPay" {
+	if res.Amount != 650 || res.Currency != "USD" || res.PaymentMethod != "PayPay" {
 		t.Fatalf("unexpected fallback parse result: %+v", res)
 	}
 	if res.Merchant != "吉野家" || res.CategoryID != "cat_food" {

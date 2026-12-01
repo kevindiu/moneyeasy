@@ -1,15 +1,13 @@
 package notify
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kevindiu/moneyeasy/internal/db"
@@ -28,7 +26,7 @@ const (
 	EventReportMonthly   = "report.monthly"
 )
 
-// NotificationEvent represents an outbound event emitted by the pipeline.
+// NotificationEvent represents an outbound event emitted by the pipeline or report scheduler.
 type NotificationEvent struct {
 	Type        string              `json:"type"`
 	Title       string              `json:"title"`
@@ -39,19 +37,82 @@ type NotificationEvent struct {
 	Timestamp   time.Time           `json:"timestamp"`
 }
 
-// Dispatcher sends notifications to enabled channels matching the event type.
+// Dispatcher delivers notifications to enabled targets through the pluggable Target interface registry.
 type Dispatcher struct {
 	store           *db.Store
 	client          *http.Client
 	telegramBaseURL string
+
+	mu          sync.RWMutex
+	targets     map[string]Target
+	targetOrder []string
 }
 
 func NewDispatcher(store *db.Store) *Dispatcher {
-	return &Dispatcher{
+	d := &Dispatcher{
 		store:           store,
 		client:          &http.Client{Timeout: 10 * time.Second},
 		telegramBaseURL: "https://api.telegram.org",
+		targets:         make(map[string]Target),
 	}
+	d.RegisterTarget(NewTelegramTarget(func() string { return d.telegramBaseURL }))
+	d.RegisterTarget(NewEmailTarget())
+	d.RegisterTarget(NewDiscordTarget())
+	d.RegisterTarget(NewSlackTarget())
+	d.RegisterTarget(NewNtfyTarget())
+	d.RegisterTarget(NewWebhookTarget())
+	return d
+}
+
+// RegisterTarget registers (or replaces) a pluggable Target implementation by its Meta().Type.
+func (d *Dispatcher) RegisterTarget(t Target) {
+	if t == nil {
+		return
+	}
+	key := strings.ToLower(strings.TrimSpace(t.Meta().Type))
+	if key == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, exists := d.targets[key]; !exists {
+		d.targetOrder = append(d.targetOrder, key)
+	}
+	d.targets[key] = t
+}
+
+// RegisteredTargets returns the metadata and field schema for every registered Target in registration order.
+func (d *Dispatcher) RegisteredTargets() []TargetMeta {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make([]TargetMeta, 0, len(d.targetOrder))
+	for _, key := range d.targetOrder {
+		if t, ok := d.targets[key]; ok {
+			out = append(out, t.Meta())
+		}
+	}
+	return out
+}
+
+// DefaultTargetMetas returns metadata for the standard built-in targets.
+func DefaultTargetMetas() []TargetMeta {
+	return NewDispatcher(nil).RegisteredTargets()
+}
+
+// ValidateChannel validates a channel configuration against its registered Target implementation.
+func (d *Dispatcher) ValidateChannel(ch domain.NotificationChannel) error {
+	target, ok := d.getTarget(ch.Type)
+	if !ok {
+		return fmt.Errorf("unsupported notification target type: %s", ch.Type)
+	}
+	return target.Validate(ch.Config)
+}
+
+func (d *Dispatcher) getTarget(targetType string) (Target, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	t, ok := d.targets[strings.ToLower(strings.TrimSpace(targetType))]
+	return t, ok
 }
 
 // SetTelegramBaseURL overrides the Telegram Bot API endpoint (useful in tests).
@@ -78,7 +139,7 @@ func (d *Dispatcher) DispatchAsync(ev NotificationEvent) {
 	}()
 }
 
-// Dispatch synchronously delivers the notification to all matching channels.
+// Dispatch synchronously delivers the notification to all matching enabled targets.
 func (d *Dispatcher) Dispatch(ctx context.Context, ev NotificationEvent) {
 	channels, err := d.store.ListChannels(ctx)
 	if err != nil {
@@ -96,15 +157,15 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev NotificationEvent) {
 			continue
 		}
 		if err := d.sendToChannel(ctx, ch, ev); err != nil {
-			log.Printf("notify: channel %s (%s) failed: %v", ch.Name, ch.Type, err)
+			log.Printf("notify: target %s (%s) failed: %v", ch.Name, ch.Type, err)
 		}
 	}
 }
 
-// DispatchToChannels delivers an event explicitly to the user-selected channel IDs (used for reports).
+// DispatchToChannels delivers an event explicitly to the user-selected target IDs (used for daily/weekly/monthly reports).
 func (d *Dispatcher) DispatchToChannels(ctx context.Context, channelIDs []string, ev NotificationEvent) error {
 	if len(channelIDs) == 0 {
-		return fmt.Errorf("未選擇任何通知 Channel")
+		return fmt.Errorf("未選擇任何通知目標 (Notification Target)")
 	}
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -127,7 +188,7 @@ func (d *Dispatcher) DispatchToChannels(ctx context.Context, channelIDs []string
 		}
 		if err := d.sendToChannel(ctx, ch, ev); err != nil {
 			lastErr = err
-			log.Printf("notify: report channel %s failed: %v", ch.Name, err)
+			log.Printf("notify: report target %s (%s) failed: %v", ch.Name, ch.Type, err)
 		} else {
 			sent++
 		}
@@ -136,100 +197,28 @@ func (d *Dispatcher) DispatchToChannels(ctx context.Context, channelIDs []string
 		if lastErr != nil {
 			return lastErr
 		}
-		return fmt.Errorf("所選 Channel 均已停用或不存在")
+		return fmt.Errorf("所選通知目標均已停用或不存在")
 	}
 	return nil
 }
 
-// SendTest sends a test message to a specific channel.
+// SendTest sends a test message to a specific notification target.
 func (d *Dispatcher) SendTest(ctx context.Context, ch domain.NotificationChannel) error {
 	ev := NotificationEvent{
 		Type:      "test.ping",
 		Title:     "MoneyEasy 測試通知",
-		Message:   fmt.Sprintf("✅ Channel「%s」連線成功！以後記帳/Skip 狀態會即時通知你。", ch.Name),
+		Message:   fmt.Sprintf("✅ 通知目標「%s」(%s) 連線成功！之後記帳狀態同定時報告都可以發送到呢度。", ch.Name, ch.Type),
 		Timestamp: time.Now().UTC(),
 	}
 	return d.sendToChannel(ctx, ch, ev)
 }
 
 func (d *Dispatcher) sendToChannel(ctx context.Context, ch domain.NotificationChannel, ev NotificationEvent) error {
-	switch strings.ToLower(ch.Type) {
-	case "telegram":
-		return d.sendTelegram(ctx, ch.Config, ev)
-	case "webhook":
-		return d.sendWebhook(ctx, ch.Config, ev)
-	default:
-		return fmt.Errorf("unsupported channel type: %s", ch.Type)
+	target, ok := d.getTarget(ch.Type)
+	if !ok {
+		return fmt.Errorf("unsupported notification target type: %s", ch.Type)
 	}
-}
-
-func (d *Dispatcher) sendTelegram(ctx context.Context, cfg domain.ChannelConfig, ev NotificationEvent) error {
-	if cfg.BotToken == "" || cfg.ChatID == "" {
-		return fmt.Errorf("telegram bot_token and chat_id are required")
-	}
-	base := d.telegramBaseURL
-	if base == "" {
-		base = "https://api.telegram.org"
-	}
-	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", base, cfg.BotToken)
-	text := ev.Title
-	if ev.Message != "" {
-		text = ev.Title + "\n" + ev.Message
-	}
-	payload := map[string]any{
-		"chat_id":                  cfg.ChatID,
-		"text":                     text,
-		"disable_web_page_preview": true,
-	}
-	if cfg.InteractiveBot {
-		if kb := buildInlineKeyboard(ev); len(kb) > 0 {
-			payload["reply_markup"] = map[string]any{"inline_keyboard": kb}
-		}
-	}
-	b, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("telegram status %d: %s", resp.StatusCode, string(respBody))
-	}
-	return nil
-}
-
-func (d *Dispatcher) sendWebhook(ctx context.Context, cfg domain.ChannelConfig, ev NotificationEvent) error {
-	if cfg.URL == "" {
-		return fmt.Errorf("webhook url is required")
-	}
-	b, err := json.Marshal(ev)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(b))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if cfg.Secret != "" {
-		req.Header.Set("X-MoneyEasy-Secret", cfg.Secret)
-	}
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("webhook status %d: %s", resp.StatusCode, string(respBody))
-	}
-	return nil
+	return target.Send(ctx, d.client, ch.Config, ev)
 }
 
 func buildInlineKeyboard(ev NotificationEvent) [][]map[string]string {

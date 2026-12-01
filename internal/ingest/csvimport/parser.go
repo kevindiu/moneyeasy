@@ -119,7 +119,7 @@ func ParseCSV(raw []byte, profile domain.CSVProfile, loc *time.Location) ([]Pars
 	allowedTypes := splitCSVValues(profile.ExpenseTypeValues)
 	currency := strings.ToUpper(strings.TrimSpace(profile.Currency))
 	if currency == "" {
-		currency = "JPY"
+		currency = "USD"
 	}
 
 	rows := make([]ParsedRow, 0, len(records)-startRow)

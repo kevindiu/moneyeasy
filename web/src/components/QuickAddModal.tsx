@@ -13,6 +13,7 @@ export interface QuickAddInitialData {
   payment_method?: string;
   occurred_at?: string;
   is_reconciled?: boolean;
+  tags?: string[];
   note?: string;
 }
 
@@ -33,6 +34,7 @@ interface QuickAddModalProps {
     payment_method: string;
     occurred_at: string;
     is_reconciled: boolean;
+    tags: string[];
     note: string;
     create_rule?: boolean;
   }) => Promise<void>;
@@ -65,6 +67,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   const [paymentMethod, setPaymentMethod] = useState('');
   const [occurredAt, setOccurredAt] = useState('');
   const [isReconciled, setIsReconciled] = useState(false);
+  const [tagsText, setTagsText] = useState('');
   const [note, setNote] = useState('');
   const [createRule, setCreateRule] = useState(false);
   const [nlText, setNlText] = useState('');
@@ -86,6 +89,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     setPaymentMethod(initial?.payment_method || paymentMethods[0] || '');
     setOccurredAt(toLocalDateTimeInput(initial?.occurred_at));
     setIsReconciled(Boolean(initial?.is_reconciled));
+    setTagsText((initial?.tags || []).join(', '));
     setNote(initial?.note || '');
     setCreateRule(false);
   }, [open, initial, categories, paymentMethods, defaultCurrency]);
@@ -106,6 +110,10 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     setError('');
     try {
       const isoDate = occurredAt ? new Date(occurredAt).toISOString() : new Date().toISOString();
+      const parsedTags = tagsText
+        .split(',')
+        .map((s) => s.trim().replace(/^#/, ''))
+        .filter(Boolean);
       await onSubmit({
         tx_type: txType,
         amount: num,
@@ -115,6 +123,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         payment_method: paymentMethod.trim(),
         occurred_at: isoDate,
         is_reconciled: isReconciled,
+        tags: parsedTags,
         note: note.trim(),
         create_rule: createRule,
       });
@@ -338,6 +347,20 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             />
           </div>
 
+          {/* Tags */}
+          <div>
+            <label className="block text-xs font-medium text-slate-400 mb-1">
+              標籤 Tags（逗號分隔，例如 travel, reimbursable）
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. travel, business, split"
+              value={tagsText}
+              onChange={(e) => setTagsText(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+
           {/* Date/Time & Note */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -433,6 +456,7 @@ export function txToInitial(tx: Transaction): QuickAddInitialData {
     payment_method: tx.payment_method,
     occurred_at: tx.occurred_at,
     is_reconciled: tx.is_reconciled,
+    tags: tx.tags || [],
     note: tx.note,
   };
 }

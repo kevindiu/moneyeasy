@@ -53,9 +53,50 @@ type Transaction struct {
 	OccurredAt    time.Time `json:"occurred_at"`
 	Source        string    `json:"source"`
 	IsReconciled  bool      `json:"is_reconciled"`
+	Tags          []string  `json:"tags"`
 	Note          string    `json:"note"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// NormalizeTags cleans, trims, strips leading '#', and deduplicates transaction tags.
+func NormalizeTags(tags []string) []string {
+	seen := make(map[string]struct{}, len(tags))
+	out := make([]string, 0, len(tags))
+	for _, raw := range tags {
+		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+		if t == "" {
+			continue
+		}
+		key := strings.ToLower(t)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, t)
+	}
+	return out
+}
+
+// RecurringRule defines a scheduled recurring expense, income, or transfer.
+type RecurringRule struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	TxType        string    `json:"tx_type"` // expense, income, transfer
+	Amount        float64   `json:"amount"`
+	Currency      string    `json:"currency"`
+	Merchant      string    `json:"merchant"`
+	CategoryID    string    `json:"category_id"`
+	PaymentMethod string    `json:"payment_method"`
+	Tags          []string  `json:"tags"`
+	Note          string    `json:"note"`
+	Frequency     string    `json:"frequency"` // daily, weekly, monthly
+	DayOfWeek     int       `json:"day_of_week"`
+	DayOfMonth    int       `json:"day_of_month"`
+	NextRunDate   string    `json:"next_run_date"` // YYYY-MM-DD in user timezone
+	LastRunDate   string    `json:"last_run_date,omitempty"`
+	Enabled       bool      `json:"enabled"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // RawEventStatus defines the processing outcome of an ingested event.
@@ -108,24 +149,36 @@ type Rule struct {
 	CreatedAt time.Time  `json:"created_at"`
 }
 
-// ChannelConfig holds channel-specific configuration.
+// ChannelConfig holds target-specific configuration.
+// Typed fields cover common built-in targets while Params allows any custom Target
+// implementation to store arbitrary key-value settings without schema changes.
 type ChannelConfig struct {
 	// Telegram
 	BotToken string `json:"bot_token,omitempty"`
 	ChatID   string `json:"chat_id,omitempty"`
-	// Webhook
-	URL    string `json:"url,omitempty"`
-	Secret string `json:"secret,omitempty"`
+	// Webhook / Discord / Slack / ntfy
+	URL             string `json:"url,omitempty"`
+	Secret          string `json:"secret,omitempty"`
+	PayloadTemplate string `json:"payload_template,omitempty"`
+	// Email (SMTP)
+	SMTPHost     string `json:"smtp_host,omitempty"`
+	SMTPPort     int    `json:"smtp_port,omitempty"`
+	SMTPUsername string `json:"smtp_username,omitempty"`
+	SMTPPassword string `json:"smtp_password,omitempty"`
+	FromEmail    string `json:"from_email,omitempty"`
+	ToEmail      string `json:"to_email,omitempty"`
+	// Extensible key-value map for future custom Target plugins
+	Params map[string]string `json:"params,omitempty"`
 	// Options
 	IgnoreRuleSkips bool `json:"ignore_rule_skips,omitempty"`
 	InteractiveBot  bool `json:"interactive_bot,omitempty"`
 }
 
-// NotificationChannel defines an outbound notification destination.
+// NotificationChannel defines an outbound notification target instance.
 type NotificationChannel struct {
 	ID        string        `json:"id"`
 	Name      string        `json:"name"`
-	Type      string        `json:"type"` // telegram, webhook
+	Type      string        `json:"type"` // telegram, email, discord, slack, ntfy, webhook, or any custom registered Target
 	Config    ChannelConfig `json:"config"`
 	Events    []string      `json:"events"` // expense.recorded, event.skipped, event.duplicate, event.needs_review
 	Enabled   bool          `json:"enabled"`
@@ -209,11 +262,12 @@ type ReportScheduleConfig struct {
 	LastSentKey  string   `json:"last_sent_key,omitempty"`
 }
 
-// ReportSettings configures daily, weekly, and monthly expense reports.
+// ReportSettings configures daily, weekly, and monthly expense reports plus an editable text template.
 type ReportSettings struct {
-	Daily   ReportScheduleConfig `json:"daily"`
-	Weekly  ReportScheduleConfig `json:"weekly"`
-	Monthly ReportScheduleConfig `json:"monthly"`
+	Daily    ReportScheduleConfig `json:"daily"`
+	Weekly   ReportScheduleConfig `json:"weekly"`
+	Monthly  ReportScheduleConfig `json:"monthly"`
+	Template string               `json:"template,omitempty"`
 }
 
 // AllSettings aggregates all typed settings sections.
@@ -246,6 +300,8 @@ type DailySpend struct {
 
 // DashboardSummary holds aggregated metrics for the Dashboard UI.
 type DashboardSummary struct {
+	Period             string          `json:"period"`
+	Label              string          `json:"label"`
 	Month              string          `json:"month"`
 	Currency           string          `json:"currency"`
 	TotalAmount        float64         `json:"total_amount"`

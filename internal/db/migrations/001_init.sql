@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS categories (
 CREATE TABLE IF NOT EXISTS transactions (
     id TEXT PRIMARY KEY,
     amount REAL NOT NULL,
-    currency TEXT NOT NULL DEFAULT 'JPY',
+    currency TEXT NOT NULL DEFAULT 'USD',
     merchant TEXT NOT NULL DEFAULT '',
     category_id TEXT NOT NULL DEFAULT '',
     payment_method TEXT NOT NULL DEFAULT '',

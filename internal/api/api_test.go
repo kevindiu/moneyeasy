@@ -176,8 +176,8 @@ func TestEmailIngestCSVWorkflowAndExport(t *testing.T) {
 	}
 	var profs []domain.CSVProfile
 	_ = json.Unmarshal(recProf.Body.Bytes(), &profs)
-	if len(profs) < 4 {
-		t.Fatalf("expected >=4 seeded csv profiles, got %d", len(profs))
+	if len(profs) < 1 {
+		t.Fatalf("expected >=1 seeded csv profile, got %d", len(profs))
 	}
 
 	// 3. Preview CSV with generic profile
@@ -354,6 +354,30 @@ func TestTransactionTypesAndRegionPresets(t *testing.T) {
 		t.Fatalf("unexpected dashboard tx_type math: %+v", dash)
 	}
 
+	// Verify day / week / year dashboard periods
+	for _, tc := range []struct {
+		period      string
+		wantBuckets int
+	}{
+		{"day", 24},
+		{"week", 7},
+		{"year", 12},
+	} {
+		reqP := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?period="+tc.period, nil)
+		recP := httptest.NewRecorder()
+		handler.ServeHTTP(recP, reqP)
+		if recP.Code != http.StatusOK {
+			t.Fatalf("expected 200 on dashboard period=%s, got %d %s", tc.period, recP.Code, recP.Body.String())
+		}
+		var d domain.DashboardSummary
+		if err := json.Unmarshal(recP.Body.Bytes(), &d); err != nil {
+			t.Fatalf("unmarshal dashboard period=%s: %v", tc.period, err)
+		}
+		if d.Period != tc.period || len(d.DailyTrend) != tc.wantBuckets {
+			t.Fatalf("period=%s expected %d trend buckets, got period=%s len=%d", tc.period, tc.wantBuckets, d.Period, len(d.DailyTrend))
+		}
+	}
+
 	// Verify presets list & apply HK preset
 	reqPresets := httptest.NewRequest(http.MethodGet, "/api/v1/presets/regions", nil)
 	recPresets := httptest.NewRecorder()
@@ -375,5 +399,82 @@ func TestTransactionTypesAndRegionPresets(t *testing.T) {
 	}
 	if settings.General.DefaultCurrency != "HKD" || settings.General.Timezone != "Asia/Hong_Kong" {
 		t.Fatalf("expected HKD and Asia/Hong_Kong after hk preset, got %+v", settings.General)
+	}
+
+	// Verify GET /api/v1/channels/types returns pluggable notification targets (telegram, email, discord, slack, ntfy, webhook)
+	reqTypes := httptest.NewRequest(http.MethodGet, "/api/v1/channels/types", nil)
+	recTypes := httptest.NewRecorder()
+	handler.ServeHTTP(recTypes, reqTypes)
+	if recTypes.Code != http.StatusOK {
+		t.Fatalf("expected 200 on channels/types, got %d %s", recTypes.Code, recTypes.Body.String())
+	}
+	for _, targetType := range []string{`"telegram"`, `"email"`, `"discord"`, `"slack"`, `"ntfy"`, `"webhook"`} {
+		if !strings.Contains(recTypes.Body.String(), targetType) {
+			t.Fatalf("expected %s in channels/types response, got %s", targetType, recTypes.Body.String())
+		}
+	}
+
+	// Verify GET /api/v1/settings/llm/providers returns registered providers
+	reqProv := httptest.NewRequest(http.MethodGet, "/api/v1/settings/llm/providers", nil)
+	recProv := httptest.NewRecorder()
+	handler.ServeHTTP(recProv, reqProv)
+	if recProv.Code != http.StatusOK || !strings.Contains(recProv.Body.String(), `"gemini"`) || !strings.Contains(recProv.Body.String(), `"openai_compatible"`) {
+		t.Fatalf("expected llm providers registry response, got %d %s", recProv.Code, recProv.Body.String())
+	}
+
+	// Verify POST /api/v1/csv/detect auto-detects columns & negative sign mode
+	reqDet := httptest.NewRequest(http.MethodPost, "/api/v1/csv/detect", bytes.NewBufferString(`{"csv_text":"Transaction Date,Description,Amount\n2026-12-01,Netflix,-15.99\n2026-12-02,Starbucks,-6.50\n"}`))
+	reqDet.Header.Set("Content-Type", "application/json")
+	recDet := httptest.NewRecorder()
+	handler.ServeHTTP(recDet, reqDet)
+	if recDet.Code != http.StatusOK {
+		t.Fatalf("expected 200 on csv/detect, got %d %s", recDet.Code, recDet.Body.String())
+	}
+	var detRes csvimport.DetectResult
+	if err := json.Unmarshal(recDet.Body.Bytes(), &detRes); err != nil {
+		t.Fatalf("unmarshal detect result: %v", err)
+	}
+	if detRes.Profile.DateColumn != "Transaction Date" || detRes.Profile.MerchantColumn != "Description" || detRes.Profile.AmountColumn != "Amount" || detRes.Profile.SignMode != "negative_expense" {
+		t.Fatalf("unexpected detected CSV profile: %+v", detRes.Profile)
+	}
+
+	// Verify custom report template rendering
+	reqTmplDef := httptest.NewRequest(http.MethodGet, "/api/v1/reports/template/default", nil)
+	recTmplDef := httptest.NewRecorder()
+	handler.ServeHTTP(recTmplDef, reqTmplDef)
+	if recTmplDef.Code != http.StatusOK || !strings.Contains(recTmplDef.Body.String(), "{{total_amount}}") {
+		t.Fatalf("expected default report template, got %d %s", recTmplDef.Code, recTmplDef.Body.String())
+	}
+
+	// Verify transaction tags creation and filtering + recurring rule execution
+	reqTagTx := httptest.NewRequest(http.MethodPost, "/api/v1/transactions", bytes.NewBufferString(`{"amount":99,"currency":"HKD","merchant":"Hotel","category_id":"cat_other","tags":["travel","reimbursable"]}`))
+	reqTagTx.Header.Set("Content-Type", "application/json")
+	recTagTx := httptest.NewRecorder()
+	handler.ServeHTTP(recTagTx, reqTagTx)
+	if recTagTx.Code != http.StatusCreated {
+		t.Fatalf("create tagged tx failed: %d %s", recTagTx.Code, recTagTx.Body.String())
+	}
+	reqFilterTag := httptest.NewRequest(http.MethodGet, "/api/v1/transactions?tag=travel", nil)
+	recFilterTag := httptest.NewRecorder()
+	handler.ServeHTTP(recFilterTag, reqFilterTag)
+	if recFilterTag.Code != http.StatusOK || !strings.Contains(recFilterTag.Body.String(), `"Hotel"`) {
+		t.Fatalf("expected tagged tx in tag filter, got %d %s", recFilterTag.Code, recFilterTag.Body.String())
+	}
+
+	// Create a due recurring rule and run it
+	today := time.Now().UTC().Format("2006-01-02")
+	recBody := `{"name":"Netflix","tx_type":"expense","amount":15.99,"currency":"HKD","merchant":"Netflix","category_id":"cat_entertainment","frequency":"monthly","day_of_month":1,"next_run_date":"` + today + `","tags":["subscription"],"enabled":true}`
+	reqRecCreate := httptest.NewRequest(http.MethodPost, "/api/v1/recurring", bytes.NewBufferString(recBody))
+	reqRecCreate.Header.Set("Content-Type", "application/json")
+	recRecCreate := httptest.NewRecorder()
+	handler.ServeHTTP(recRecCreate, reqRecCreate)
+	if recRecCreate.Code != http.StatusCreated {
+		t.Fatalf("create recurring failed: %d %s", recRecCreate.Code, recRecCreate.Body.String())
+	}
+	reqRecRun := httptest.NewRequest(http.MethodPost, "/api/v1/recurring/run", nil)
+	recRecRun := httptest.NewRecorder()
+	handler.ServeHTTP(recRecRun, reqRecRun)
+	if recRecRun.Code != http.StatusOK || !strings.Contains(recRecRun.Body.String(), `"created_count":1`) {
+		t.Fatalf("expected recurring run to create 1 tx, got %d %s", recRecRun.Code, recRecRun.Body.String())
 	}
 }

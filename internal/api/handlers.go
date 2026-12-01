@@ -89,8 +89,15 @@ func (s *Server) handleAuthVerify(w http.ResponseWriter, r *http.Request) {
 // --- Dashboard ---
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	month := strings.TrimSpace(r.URL.Query().Get("month"))
-	summary, err := s.store.GetDashboard(r.Context(), month)
+	period := strings.TrimSpace(r.URL.Query().Get("period"))
+	anchor := strings.TrimSpace(r.URL.Query().Get("date"))
+	if anchor == "" {
+		anchor = strings.TrimSpace(r.URL.Query().Get("month"))
+	}
+	if period == "" {
+		period = "month"
+	}
+	summary, err := s.store.GetDashboardForPeriod(r.Context(), period, anchor)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -101,16 +108,17 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 // --- Transactions ---
 
 type transactionReq struct {
-	TxType        string  `json:"tx_type"`
-	Amount        float64 `json:"amount"`
-	Currency      string  `json:"currency"`
-	Merchant      string  `json:"merchant"`
-	CategoryID    string  `json:"category_id"`
-	PaymentMethod string  `json:"payment_method"`
-	OccurredAt    string  `json:"occurred_at"`
-	Source        string  `json:"source"`
-	IsReconciled  bool    `json:"is_reconciled"`
-	Note          string  `json:"note"`
+	TxType        string   `json:"tx_type"`
+	Amount        float64  `json:"amount"`
+	Currency      string   `json:"currency"`
+	Merchant      string   `json:"merchant"`
+	CategoryID    string   `json:"category_id"`
+	PaymentMethod string   `json:"payment_method"`
+	OccurredAt    string   `json:"occurred_at"`
+	Source        string   `json:"source"`
+	IsReconciled  bool     `json:"is_reconciled"`
+	Tags          []string `json:"tags"`
+	Note          string   `json:"note"`
 }
 
 func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +136,7 @@ func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) 
 		CategoryID: strings.TrimSpace(r.URL.Query().Get("category_id")),
 		Source:     strings.TrimSpace(r.URL.Query().Get("source")),
 		TxType:     strings.TrimSpace(r.URL.Query().Get("tx_type")),
+		Tag:        strings.TrimSpace(r.URL.Query().Get("tag")),
 		Query:      strings.TrimSpace(r.URL.Query().Get("q")),
 		Limit:      parseIntQuery(r, "limit", 200),
 		Offset:     parseIntQuery(r, "offset", 0),
@@ -172,6 +181,7 @@ func (s *Server) handleCreateTransaction(w http.ResponseWriter, r *http.Request)
 		OccurredAt:    parseDateTime(req.OccurredAt, general.Timezone, time.Now().UTC()),
 		Source:        source,
 		IsReconciled:  req.IsReconciled,
+		Tags:          domain.NormalizeTags(req.Tags),
 		Note:          strings.TrimSpace(req.Note),
 	}
 	if err := s.store.CreateTransaction(r.Context(), tx); err != nil {
@@ -214,6 +224,9 @@ func (s *Server) handleUpdateTransaction(w http.ResponseWriter, r *http.Request)
 		existing.OccurredAt = parseDateTime(req.OccurredAt, general.Timezone, existing.OccurredAt)
 	}
 	existing.IsReconciled = req.IsReconciled
+	if req.Tags != nil {
+		existing.Tags = domain.NormalizeTags(req.Tags)
+	}
 	existing.Note = strings.TrimSpace(req.Note)
 
 	if err := s.store.UpdateTransaction(r.Context(), existing); err != nil {
@@ -429,7 +442,15 @@ func (s *Server) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
-// --- Notification Channels ---
+// --- Notification Channels / Targets ---
+
+func (s *Server) handleListChannelTypes(w http.ResponseWriter, _ *http.Request) {
+	if s.dispatcher != nil {
+		writeJSON(w, http.StatusOK, s.dispatcher.RegisteredTargets())
+		return
+	}
+	writeJSON(w, http.StatusOK, notify.DefaultTargetMetas())
+}
 
 func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 	channels, err := s.store.ListChannels(r.Context())
@@ -450,6 +471,12 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "name and type are required")
 		return
 	}
+	if s.dispatcher != nil {
+		if err := s.dispatcher.ValidateChannel(ch); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if err := s.store.CreateChannel(r.Context(), &ch); err != nil {
 		handleStoreErr(w, err)
 		return
@@ -464,6 +491,12 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ch.ID = chi.URLParam(r, "id")
+	if s.dispatcher != nil {
+		if err := s.dispatcher.ValidateChannel(ch); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if err := s.store.UpdateChannel(r.Context(), &ch); err != nil {
 		handleStoreErr(w, err)
 		return
@@ -803,7 +836,7 @@ func (s *Server) handleCSVPreview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if profileID == "" {
-		profileID = "csv_paypay_jp"
+		profileID = "csv_generic"
 	}
 	if len(rawCSV) == 0 {
 		writeError(w, http.StatusBadRequest, "csv content is empty")
@@ -851,6 +884,7 @@ func (s *Server) handleExportTransactionsCSV(w http.ResponseWriter, r *http.Requ
 		CategoryID: strings.TrimSpace(r.URL.Query().Get("category_id")),
 		Source:     strings.TrimSpace(r.URL.Query().Get("source")),
 		TxType:     strings.TrimSpace(r.URL.Query().Get("tx_type")),
+		Tag:        strings.TrimSpace(r.URL.Query().Get("tag")),
 		Query:      strings.TrimSpace(r.URL.Query().Get("q")),
 		Limit:      500,
 		Location:   loc,
@@ -866,7 +900,7 @@ func (s *Server) handleExportTransactionsCSV(w http.ResponseWriter, r *http.Requ
 	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
 
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"ID", "Type", "Date", "Merchant", "Amount", "Currency", "Category", "PaymentMethod", "Source", "Reconciled", "Note"})
+	_ = cw.Write([]string{"ID", "Type", "Date", "Merchant", "Amount", "Currency", "Category", "PaymentMethod", "Source", "Reconciled", "Tags", "Note"})
 	for _, t := range txs {
 		recStr := "false"
 		if t.IsReconciled {
@@ -883,6 +917,7 @@ func (s *Server) handleExportTransactionsCSV(w http.ResponseWriter, r *http.Requ
 			t.PaymentMethod,
 			t.Source,
 			recStr,
+			strings.Join(t.Tags, "; "),
 			t.Note,
 		})
 	}
@@ -1031,13 +1066,13 @@ func (s *Server) handleTestLLM(w http.ResponseWriter, r *http.Request) {
 
 	sample := strings.TrimSpace(req.SampleText)
 	if sample == "" {
-		sample = "セブン-イレブンで850円のお支払いが完了しました。"
+		sample = "You spent 12.50 at Starbucks using Credit Card."
 	}
 
 	start := time.Now()
 	res, err := provider.ExtractExpense(r.Context(), llm.ExtractRequest{
 		Source:               "push",
-		AppName:              "PayPay",
+		AppName:              "BankApp",
 		RawText:              sample,
 		ReceivedAt:           time.Now(),
 		DefaultCurrency:      settings.General.DefaultCurrency,
@@ -1142,4 +1177,130 @@ func (s *Server) handleApplyRegionPreset(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+// --- LLM Providers Registry ---
+
+func (s *Server) handleListLLMProviders(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, llm.RegisteredProviders())
+}
+
+// --- Report Template Default ---
+
+func (s *Server) handleGetReportTemplateDefault(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{
+		"template": report.DefaultReportTemplate,
+	})
+}
+
+// --- CSV Auto-Detect Schema ---
+
+func (s *Server) handleCSVDetect(w http.ResponseWriter, r *http.Request) {
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	var rawCSV []byte
+	if strings.Contains(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid multipart form")
+			return
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "csv file is required")
+			return
+		}
+		defer file.Close()
+		b, err := io.ReadAll(io.LimitReader(file, 2<<20))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "failed to read file")
+			return
+		}
+		rawCSV = b
+	} else {
+		var req struct {
+			CSVText string `json:"csv_text"`
+		}
+		if err := decodeJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid json")
+			return
+		}
+		rawCSV = []byte(req.CSVText)
+	}
+	if len(rawCSV) == 0 {
+		writeError(w, http.StatusBadRequest, "csv content is empty")
+		return
+	}
+
+	settings, _ := s.store.GetAllSettings(r.Context())
+	res, err := csvimport.DetectProfile(r.Context(), llm.NewProvider, settings.LLM, settings.General.DefaultCurrency, rawCSV)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// --- Recurring Rules ---
+
+func (s *Server) handleListRecurring(w http.ResponseWriter, r *http.Request) {
+	rules, err := s.store.ListRecurringRules(r.Context())
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rules)
+}
+
+func (s *Server) handleCreateRecurring(w http.ResponseWriter, r *http.Request) {
+	var rule domain.RecurringRule
+	if err := decodeJSON(r, &rule); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if strings.TrimSpace(rule.Name) == "" || rule.Amount <= 0 {
+		writeError(w, http.StatusBadRequest, "name and positive amount are required")
+		return
+	}
+	if rule.Currency == "" {
+		var general domain.GeneralSettings
+		_ = s.store.GetSetting(r.Context(), "general", &general)
+		rule.Currency = general.DefaultCurrency
+	}
+	if err := s.store.CreateRecurringRule(r.Context(), &rule); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, rule)
+}
+
+func (s *Server) handleUpdateRecurring(w http.ResponseWriter, r *http.Request) {
+	var rule domain.RecurringRule
+	if err := decodeJSON(r, &rule); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	rule.ID = chi.URLParam(r, "id")
+	if err := s.store.UpdateRecurringRule(r.Context(), &rule); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rule)
+}
+
+func (s *Server) handleDeleteRecurring(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if err := s.store.DeleteRecurringRule(r.Context(), id); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleRunRecurringNow(w http.ResponseWriter, r *http.Request) {
+	sched := ingest.NewRecurringScheduler(s.store, s.dispatcher)
+	n, err := sched.ProcessDue(r.Context(), time.Now())
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"created_count": n})
 }

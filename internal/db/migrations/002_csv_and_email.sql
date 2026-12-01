@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS csv_profiles (
     amount_column TEXT NOT NULL,
     type_column TEXT NOT NULL DEFAULT '',
     expense_type_values TEXT NOT NULL DEFAULT '',
-    currency TEXT NOT NULL DEFAULT 'JPY',
+    currency TEXT NOT NULL DEFAULT 'USD',
     payment_method TEXT NOT NULL DEFAULT '',
     sign_mode TEXT NOT NULL DEFAULT 'positive_expense',
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP

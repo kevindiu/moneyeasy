@@ -2,35 +2,37 @@ import React, { useEffect, useState } from 'react';
 import {
   Bell,
   Bot,
-  CalendarClock,
   Copy,
   Download,
-  FileSpreadsheet,
-  Filter,
-  GitMerge,
   Globe,
   Mail,
   Pencil,
   Play,
   Plus,
   RefreshCw,
+  Repeat,
   RotateCcw,
   Sliders,
-  Smartphone,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { LOCALE_OPTIONS, type Locale, useI18n } from '../i18n';
 import type {
   AllSettings,
   CSVProfile,
   Category,
+  ChannelConfig,
+  LLMProviderMeta,
   NotificationChannel,
+  NotificationTargetMeta,
+  RecurringRule,
   RegionPreset,
   ReportData,
   ReportScheduleConfig,
   ReportSettings,
   Rule,
+  TxType,
 } from '../types';
 
 interface SettingsPageProps {
@@ -40,7 +42,7 @@ interface SettingsPageProps {
   onRefreshAll: () => void;
 }
 
-type SettingsTab = 'general' | 'rules' | 'llm' | 'email' | 'csv' | 'dedup' | 'reports' | 'notify' | 'ios';
+type SettingsTab = 'general' | 'automation' | 'sources' | 'llm' | 'notify';
 
 const ALL_EVENTS = [
   { id: 'expense.recorded', label: '記帳成功 (Recorded)' },
@@ -57,6 +59,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   appVersion,
   onRefreshAll,
 }) => {
+  const { lang, setLang, t } = useI18n();
   const [tab, setTab] = useState<SettingsTab>('general');
   const [msg, setMsg] = useState('');
 
@@ -73,8 +76,28 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   // LLM
   const [llm, setLLM] = useState(settings.llm);
+  const [llmProviders, setLlmProviders] = useState<LLMProviderMeta[]>([]);
+
+  // Recurring Rules
+  const [recurringRules, setRecurringRules] = useState<RecurringRule[]>([]);
+  const [editingRecId, setEditingRecId] = useState<string | null>(null);
+  const emptyRecForm = () => ({
+    name: '',
+    tx_type: 'expense' as TxType,
+    amount: '',
+    merchant: '',
+    category_id: categories[0]?.id || '',
+    payment_method: settings.general.payment_methods?.[0] || '',
+    tags: '',
+    note: '',
+    frequency: 'monthly' as 'daily' | 'weekly' | 'monthly',
+    day_of_week: 1,
+    day_of_month: 1,
+    next_run_date: new Date().toISOString().slice(0, 10),
+  });
+  const [newRec, setNewRec] = useState(emptyRecForm);
   const [llmTesting, setLlmTesting] = useState(false);
-  const [llmTestSample, setLlmTestSample] = useState('PayPayでセブンイレブンにて850円支払い');
+  const [llmTestSample, setLlmTestSample] = useState('You spent 85.00 at Starbucks using Credit Card.');
   const [llmTestResult, setLlmTestResult] = useState<{
     ok: boolean;
     latency_ms: number;
@@ -119,7 +142,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
   const [ruleTestInput, setRuleTestInput] = useState({
     scope: 'push',
-    app_name: 'com.paypay.android',
+    app_name: 'BankApp',
     merchant: '',
     text: '',
   });
@@ -149,21 +172,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   });
   const [newRule, setNewRule] = useState(emptyRuleForm);
 
-  // Channels
+  // Channels / Notification Targets
+  const [targetTypes, setTargetTypes] = useState<NotificationTargetMeta[]>([]);
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
-  const emptyChannelForm = () => ({
+  const emptyChannelForm = (defaultType = 'telegram') => ({
     name: '',
-    type: 'telegram' as 'telegram' | 'webhook',
-    bot_token: '',
-    chat_id: '',
-    url: '',
-    secret: '',
+    type: defaultType,
+    fields: {} as Record<string, string>,
     ignore_rule_skips: false,
-    interactive_bot: true,
+    interactive_bot: defaultType === 'telegram',
     events: ['expense.recorded', 'event.skipped', 'event.needs_review'],
   });
-  const [newChannel, setNewChannel] = useState(emptyChannelForm);
+  const [newChannel, setNewChannel] = useState(() => emptyChannelForm('telegram'));
 
   // Reports
   const defaultSchedule = (time: string, useAI: boolean): ReportScheduleConfig => ({
@@ -185,8 +206,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [reportBusy, setReportBusy] = useState(false);
 
   useEffect(() => {
-    setCurrency(settings.general.default_currency || 'JPY');
-    setTimezone(settings.general.timezone || 'Asia/Tokyo');
+    setCurrency(settings.general.default_currency || 'USD');
+    setTimezone(settings.general.timezone || 'UTC');
     setPmInput((settings.general.payment_methods || []).join(', '));
     setLLM(settings.llm);
     setDedup(settings.dedup);
@@ -201,16 +222,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }, [settings]);
 
   const loadRulesAndChannels = async () => {
-    const [r, ch, profs, regPresets] = await Promise.all([
+    const [r, ch, profs, regPresets, chTypes, providers, recs] = await Promise.all([
       api.listRules(),
       api.listChannels(),
       api.listCSVProfiles(),
       api.listRegionPresets(),
+      api.listChannelTypes(),
+      api.listLLMProviders(),
+      api.listRecurring(),
     ]);
     setRules(r);
     setChannels(ch);
     setCsvProfiles(profs);
     setPresets(regPresets);
+    setTargetTypes(chTypes);
+    setLlmProviders(providers);
+    setRecurringRules(recs);
   };
 
   useEffect(() => {
@@ -243,8 +270,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
     await api.updateGeneralSettings({
-      default_currency: currency.trim().toUpperCase() || 'JPY',
-      timezone: timezone.trim() || 'Asia/Tokyo',
+      default_currency: currency.trim().toUpperCase() || 'USD',
+      timezone: timezone.trim() || 'UTC',
       payment_methods,
     });
     onRefreshAll();
@@ -399,7 +426,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       amount_column: p.amount_column || '',
       type_column: p.type_column || '',
       expense_type_values: p.expense_type_values || '',
-      currency: p.currency || 'JPY',
+      currency: p.currency || settings.general.default_currency || 'USD',
       payment_method: p.payment_method || '',
       sign_mode: p.sign_mode || 'positive_expense',
     });
@@ -512,6 +539,86 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
+  const resetReportTemplate = async () => {
+    try {
+      const res = await api.getDefaultReportTemplate();
+      setReportCfg({ ...reportCfg, template: res.template });
+      flash('↩️ 已載入預設報告模板（記得按「儲存所有報告排程設定」）');
+    } catch (err) {
+      flash(`❌ 讀取預設模板失敗：${(err as Error).message}`);
+    }
+  };
+
+  const saveRecurring = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(newRec.amount);
+    if (!newRec.name.trim() || !amt || amt <= 0) return;
+    const payload = {
+      name: newRec.name.trim(),
+      tx_type: newRec.tx_type,
+      amount: amt,
+      currency: settings.general.default_currency || 'USD',
+      merchant: newRec.merchant.trim() || newRec.name.trim(),
+      category_id: newRec.category_id,
+      payment_method: newRec.payment_method.trim(),
+      tags: newRec.tags
+        .split(',')
+        .map((s) => s.trim().replace(/^#/, ''))
+        .filter(Boolean),
+      note: newRec.note.trim(),
+      frequency: newRec.frequency,
+      day_of_week: Number(newRec.day_of_week) || 1,
+      day_of_month: Number(newRec.day_of_month) || 1,
+      next_run_date: newRec.next_run_date || new Date().toISOString().slice(0, 10),
+    };
+    if (editingRecId) {
+      const cur = recurringRules.find((x) => x.id === editingRecId);
+      await api.updateRecurring(editingRecId, { ...payload, enabled: cur?.enabled ?? true });
+      setEditingRecId(null);
+      flash('✅ 已更新固定帳單');
+    } else {
+      await api.createRecurring({ ...payload, enabled: true });
+      flash('✅ 已新增固定帳單');
+    }
+    setNewRec(emptyRecForm());
+    await loadRulesAndChannels();
+  };
+
+  const startEditRecurring = (r: RecurringRule) => {
+    setEditingRecId(r.id);
+    setNewRec({
+      name: r.name,
+      tx_type: r.tx_type || 'expense',
+      amount: String(r.amount),
+      merchant: r.merchant || '',
+      category_id: r.category_id || '',
+      payment_method: r.payment_method || '',
+      tags: (r.tags || []).join(', '),
+      note: r.note || '',
+      frequency: r.frequency || 'monthly',
+      day_of_week: r.day_of_week || 1,
+      day_of_month: r.day_of_month || 1,
+      next_run_date: r.next_run_date || new Date().toISOString().slice(0, 10),
+    });
+  };
+
+  const toggleRecurring = async (r: RecurringRule) => {
+    await api.updateRecurring(r.id, { ...r, enabled: !r.enabled });
+    await loadRulesAndChannels();
+  };
+
+  const deleteRecurring = async (id: string) => {
+    await api.deleteRecurring(id);
+    await loadRulesAndChannels();
+  };
+
+  const runRecurringNow = async () => {
+    const res = await api.runRecurringNow();
+    await loadRulesAndChannels();
+    onRefreshAll();
+    flash(`🔁 已執行到期固定帳單：新增 ${res.created_count} 筆交易`);
+  };
+
   const handleSendReportNow = async (period: 'daily' | 'weekly' | 'monthly') => {
     const chIds = reportCfg[period].channel_ids || [];
     if (chIds.length === 0) {
@@ -531,6 +638,63 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
+  const buildChannelConfig = (form: typeof newChannel): ChannelConfig => {
+    const f = form.fields;
+    const knownKeys = new Set([
+      'bot_token',
+      'chat_id',
+      'url',
+      'secret',
+      'payload_template',
+      'smtp_host',
+      'smtp_port',
+      'smtp_username',
+      'smtp_password',
+      'from_email',
+      'to_email',
+    ]);
+    const params: Record<string, string> = {};
+    Object.entries(f).forEach(([k, v]) => {
+      if (!knownKeys.has(k) && v.trim()) {
+        params[k] = v.trim();
+      }
+    });
+    const smtpPortNum = f.smtp_port ? Number(f.smtp_port) : undefined;
+    return {
+      bot_token: f.bot_token?.trim() || undefined,
+      chat_id: f.chat_id?.trim() || undefined,
+      url: f.url?.trim() || undefined,
+      secret: f.secret?.trim() || undefined,
+      payload_template: f.payload_template?.trim() || undefined,
+      smtp_host: f.smtp_host?.trim() || undefined,
+      smtp_port: smtpPortNum && !Number.isNaN(smtpPortNum) ? smtpPortNum : undefined,
+      smtp_username: f.smtp_username?.trim() || undefined,
+      smtp_password: f.smtp_password?.trim() || undefined,
+      from_email: f.from_email?.trim() || undefined,
+      to_email: f.to_email?.trim() || undefined,
+      params: Object.keys(params).length > 0 ? params : undefined,
+      ignore_rule_skips: form.ignore_rule_skips,
+      interactive_bot: form.type === 'telegram' ? form.interactive_bot : false,
+    };
+  };
+
+  const configToFields = (cfg?: ChannelConfig): Record<string, string> => {
+    if (!cfg) return {};
+    const out: Record<string, string> = { ...(cfg.params || {}) };
+    if (cfg.bot_token) out.bot_token = cfg.bot_token;
+    if (cfg.chat_id) out.chat_id = cfg.chat_id;
+    if (cfg.url) out.url = cfg.url;
+    if (cfg.secret) out.secret = cfg.secret;
+    if (cfg.payload_template) out.payload_template = cfg.payload_template;
+    if (cfg.smtp_host) out.smtp_host = cfg.smtp_host;
+    if (cfg.smtp_port) out.smtp_port = String(cfg.smtp_port);
+    if (cfg.smtp_username) out.smtp_username = cfg.smtp_username;
+    if (cfg.smtp_password) out.smtp_password = cfg.smtp_password;
+    if (cfg.from_email) out.from_email = cfg.from_email;
+    if (cfg.to_email) out.to_email = cfg.to_email;
+    return out;
+  };
+
   const addChannel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newChannel.name.trim()) return;
@@ -538,32 +702,29 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       name: newChannel.name.trim(),
       type: newChannel.type,
       events: newChannel.events,
-      config: {
-        bot_token: newChannel.bot_token.trim() || undefined,
-        chat_id: newChannel.chat_id.trim() || undefined,
-        url: newChannel.url.trim() || undefined,
-        secret: newChannel.secret.trim() || undefined,
-        ignore_rule_skips: newChannel.ignore_rule_skips,
-        interactive_bot: newChannel.type === 'telegram' ? newChannel.interactive_bot : false,
-      },
+      config: buildChannelConfig(newChannel),
     };
-    if (editingChannelId) {
-      const current = channels.find((c) => c.id === editingChannelId);
-      await api.updateChannel(editingChannelId, {
-        ...payload,
-        enabled: current?.enabled ?? true,
-      });
-      setEditingChannelId(null);
-      flash('✅ 已更新通知 Channel');
-    } else {
-      await api.createChannel({
-        ...payload,
-        enabled: true,
-      });
-      flash('✅ 已新增通知 Channel');
+    try {
+      if (editingChannelId) {
+        const current = channels.find((c) => c.id === editingChannelId);
+        await api.updateChannel(editingChannelId, {
+          ...payload,
+          enabled: current?.enabled ?? true,
+        });
+        setEditingChannelId(null);
+        flash('✅ 已更新通知目標');
+      } else {
+        await api.createChannel({
+          ...payload,
+          enabled: true,
+        });
+        flash('✅ 已新增通知目標');
+      }
+      setNewChannel(emptyChannelForm(targetTypes[0]?.type || 'telegram'));
+      await loadRulesAndChannels();
+    } catch (err) {
+      flash(`❌ 儲存失敗：${err instanceof Error ? err.message : 'unknown'}`);
     }
-    setNewChannel(emptyChannelForm());
-    await loadRulesAndChannels();
   };
 
   const startEditChannel = (ch: NotificationChannel) => {
@@ -571,10 +732,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setNewChannel({
       name: ch.name,
       type: ch.type,
-      bot_token: ch.config?.bot_token || '',
-      chat_id: ch.config?.chat_id || '',
-      url: ch.config?.url || '',
-      secret: ch.config?.secret || '',
+      fields: configToFields(ch.config),
       ignore_rule_skips: !!ch.config?.ignore_rule_skips,
       interactive_bot: ch.config?.interactive_bot ?? ch.type === 'telegram',
       events: ch.events?.length ? ch.events : ['expense.recorded'],
@@ -583,7 +741,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const cancelEditChannel = () => {
     setEditingChannelId(null);
-    setNewChannel(emptyChannelForm());
+    setNewChannel(emptyChannelForm(targetTypes[0]?.type || 'telegram'));
   };
 
   const toggleChannel = async (ch: NotificationChannel) => {
@@ -636,7 +794,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h1 className="text-xl font-bold text-white">系統設定 Settings</h1>
+          <h1 className="text-xl font-bold text-white">{t('settings.title')}</h1>
           {appVersion && (
             <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
               {appVersion}
@@ -650,18 +808,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         )}
       </div>
 
-      {/* Sub-navigation */}
+      {/* Sub-navigation (5 clean groups) */}
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {[
-          { id: 'general', label: '一般 & 分類', icon: Sliders },
-          { id: 'rules', label: '過濾 & 分類規則', icon: Filter },
-          { id: 'llm', label: 'LLM 設定', icon: Bot },
-          { id: 'email', label: 'Email / IMAP', icon: Mail },
-          { id: 'csv', label: 'CSV 格式', icon: FileSpreadsheet },
-          { id: 'dedup', label: '去重設定', icon: GitMerge },
-          { id: 'reports', label: '定時報告 (日/週/月報)', icon: CalendarClock },
-          { id: 'notify', label: 'Telegram / Webhook', icon: Bell },
-          { id: 'ios', label: 'iOS Shortcut & 備份', icon: Smartphone },
+          { id: 'general', label: t('settings.tab.general'), icon: Sliders },
+          { id: 'automation', label: t('settings.tab.automation'), icon: Repeat },
+          { id: 'sources', label: t('settings.tab.sources'), icon: Mail },
+          { id: 'llm', label: t('settings.tab.llm'), icon: Bot },
+          { id: 'notify', label: t('settings.tab.notify'), icon: Bell },
         ].map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
@@ -686,15 +840,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {tab === 'general' && (
         <div className="space-y-4">
           {presets.length > 0 && (
-            <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-              <div className="flex items-center justify-between gap-2">
+            <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+              <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Globe className="w-4 h-4 text-emerald-400" />
                   <h2 className="text-sm font-semibold text-white">地區預設包 (Region Presets)</h2>
                 </div>
-                <span className="text-[11px] text-slate-400">一鍵切換貨幣、時區、常用付款方式及 CSV 格式</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <span className="text-[11px] text-slate-400">點擊展開 · 一鍵切換貨幣 / 時區 / 付款方式</span>
+              </summary>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3">
                 {presets.map((p) => {
                   const isCurrent =
                     currency.toUpperCase() === p.default_currency &&
@@ -724,7 +878,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   );
                 })}
               </div>
-            </div>
+            </details>
           )}
 
           <form
@@ -732,7 +886,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
           >
             <h2 className="text-sm font-semibold text-white">基本參數</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">{t('settings.language')}</label>
+                <select
+                  value={lang}
+                  onChange={(e) => setLang(e.target.value as Locale)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                >
+                  {LOCALE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div>
                 <label className="block text-xs text-slate-400 mb-1">預設貨幣</label>
                 <input
@@ -841,11 +1009,212 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               ))}
             </div>
           </div>
+          <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+            <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">設定及規則備份 (Export / Import JSON)</h2>
+              <span className="text-[11px] text-slate-400">點擊展開</span>
+            </summary>
+            <div className="flex flex-wrap gap-2 mt-3">
+              <button
+                type="button"
+                onClick={handleExport}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white"
+              >
+                <Download className="w-4 h-4" /> 匯出所有設定 JSON
+              </button>
+              <label className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-xs font-medium text-emerald-300 cursor-pointer">
+                <Upload className="w-4 h-4" /> 匯入設定 JSON
+                <input type="file" accept="application/json" onChange={handleImport} className="hidden" />
+              </label>
+            </div>
+          </details>
         </div>
       )}
 
-      {/* 2. Rules */}
-      {tab === 'rules' && (
+      {/* 2. Automation: Recurring + Rules + Dedup */}
+      {tab === 'automation' && (
+        <div className="space-y-4">
+          <form
+            onSubmit={saveRecurring}
+            className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">
+                {editingRecId ? '編輯固定週期帳單 / 收入' : '新增固定週期帳單 / 定期收入'}
+              </h2>
+              <div className="flex items-center gap-2">
+                {editingRecId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingRecId(null);
+                      setNewRec(emptyRecForm());
+                    }}
+                    className="text-xs text-slate-400 hover:text-white"
+                  >
+                    取消編輯
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={runRecurringNow}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-sky-500/20 border border-sky-500/30 text-sky-300 text-xs font-semibold hover:bg-sky-500/30"
+                >
+                  <Play className="w-3.5 h-3.5" /> 立即執行到期項目
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <input
+                type="text"
+                placeholder="名稱 (e.g. 租屋 / Netflix / 每月出糧)"
+                value={newRec.name}
+                onChange={(e) => setNewRec({ ...newRec, name: e.target.value })}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              />
+              <select
+                value={newRec.tx_type}
+                onChange={(e) => setNewRec({ ...newRec, tx_type: e.target.value as TxType })}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              >
+                <option value="expense">💸 固定支出</option>
+                <option value="income">💵 固定收入</option>
+                <option value="transfer">🔄 固定轉帳</option>
+              </select>
+              <input
+                type="number"
+                step="any"
+                placeholder={`金額 (${settings.general.default_currency || 'USD'})`}
+                value={newRec.amount}
+                onChange={(e) => setNewRec({ ...newRec, amount: e.target.value })}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+              <select
+                value={newRec.category_id}
+                onChange={(e) => setNewRec({ ...newRec, category_id: e.target.value })}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              >
+                <option value="">選擇分類</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.icon} {c.name}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                placeholder="付款方式 (e.g. Credit Card)"
+                value={newRec.payment_method}
+                onChange={(e) => setNewRec({ ...newRec, payment_method: e.target.value })}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              />
+              <select
+                value={newRec.frequency}
+                onChange={(e) =>
+                  setNewRec({ ...newRec, frequency: e.target.value as 'daily' | 'weekly' | 'monthly' })
+                }
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              >
+                <option value="monthly">每月 (Monthly)</option>
+                <option value="weekly">每週 (Weekly)</option>
+                <option value="daily">每日 (Daily)</option>
+              </select>
+              <input
+                type="date"
+                title="下次執行日期"
+                value={newRec.next_run_date}
+                onChange={(e) => setNewRec({ ...newRec, next_run_date: e.target.value })}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input
+                type="text"
+                placeholder="標籤 Tags（逗號分隔，例如 subscription, fixed）"
+                value={newRec.tags}
+                onChange={(e) => setNewRec({ ...newRec, tags: e.target.value })}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              />
+              <input
+                type="text"
+                placeholder="備註 (選填)"
+                value={newRec.note}
+                onChange={(e) => setNewRec({ ...newRec, note: e.target.value })}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
+            >
+              {editingRecId ? '儲存固定帳單修改' : '新增固定帳單'}
+            </button>
+          </form>
+
+          <div className="rounded-2xl bg-slate-900 border border-slate-800 divide-y divide-slate-800">
+            {recurringRules.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">尚未設定任何固定週期帳單</div>
+            ) : (
+              recurringRules.map((r) => (
+                <div key={r.id} className="p-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-white">{r.name}</span>
+                      <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] text-emerald-300">
+                        {r.amount} {r.currency} · {r.tx_type}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] text-slate-300">
+                        {r.frequency} · 下次 {r.next_run_date}
+                      </span>
+                    </div>
+                    {(r.tags || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {(r.tags || []).map((tg) => (
+                          <span key={tg} className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300">
+                            #{tg}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => startEditRecurring(r)}
+                      title="編輯"
+                      className="p-1.5 text-slate-400 hover:text-emerald-300"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => toggleRecurring(r)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium ${
+                        r.enabled ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-500'
+                      }`}
+                    >
+                      {r.enabled ? '啟用中' : '已停用'}
+                    </button>
+                    <button
+                      onClick={() => deleteRecurring(r.id)}
+                      className="p-1.5 text-slate-500 hover:text-red-400"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 2b. Rules (inside Automation) */}
+      {tab === 'automation' && (
         <div className="space-y-4">
           <form
             onSubmit={addRule}
@@ -868,7 +1237,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
-                placeholder="規則名稱 (e.g. PayPay 廣告過濾)"
+                placeholder="規則名稱 (e.g. 廣告通知過濾)"
                 value={newRule.name}
                 onChange={(e) => setNewRule({ ...newRule, name: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -920,7 +1289,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
-                placeholder="匹配 Pattern (e.g. クーポン|キャンペーン 或 Starbucks)"
+                placeholder="匹配 Pattern (e.g. coupon|promo|優惠 或 Starbucks)"
                 value={newRule.pattern}
                 onChange={(e) => setNewRule({ ...newRule, pattern: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -969,11 +1338,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </form>
 
           {/* Rule Tester (Dry-Run) */}
-          <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">規則測試器 (Dry-Run)</h3>
-              <span className="text-[11px] text-slate-500">模擬通知 / Email，唔會寫入記帳資料</span>
-            </div>
+          <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+            <summary className="cursor-pointer list-none flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white">🧪 規則測試器 (Dry-Run)</h3>
+              <span className="text-[11px] text-slate-400">點擊展開 · 模擬通知 / Email，唔會寫入記帳</span>
+            </summary>
+            <div className="space-y-3 mt-3">
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
               <select
                 value={ruleTestInput.scope}
@@ -986,7 +1356,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </select>
               <input
                 type="text"
-                placeholder="App 名稱 / 寄件者 (e.g. com.paypay.android)"
+                placeholder="App 名稱 / 寄件者 (e.g. BankApp 或 alerts@bank.com)"
                 value={ruleTestInput.app_name}
                 onChange={(e) => setRuleTestInput({ ...ruleTestInput, app_name: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1010,7 +1380,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
             <input
               type="text"
-              placeholder="輸入測試原文 / 通知內容 (e.g. PayPay セブンイレブンで850円支払い)"
+              placeholder="輸入測試原文 / 通知內容 (e.g. Paid 85.00 at Starbucks)"
               value={ruleTestInput.text}
               onChange={(e) => setRuleTestInput({ ...ruleTestInput, text: e.target.value })}
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1044,7 +1414,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 )}
               </div>
             )}
-          </div>
+            </div>
+          </details>
 
           <div className="rounded-2xl bg-slate-900 border border-slate-800 divide-y divide-slate-800">
             {rules.map((r) => (
@@ -1104,15 +1475,31 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <label className="block text-xs text-slate-400 mb-1">Provider</label>
               <select
                 value={llm.provider}
-                onChange={(e) =>
-                  setLLM({ ...llm, provider: e.target.value as typeof llm.provider })
-                }
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  const meta = llmProviders.find((p) => p.id === nextId);
+                  setLLM({
+                    ...llm,
+                    provider: nextId,
+                    model: meta?.default_model || llm.model,
+                  });
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               >
-                <option value="gemini">Google Gemini</option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic Claude</option>
-                <option value="openai_compatible">OpenAI-Compatible (Ollama / OpenRouter)</option>
+                {llmProviders.length > 0 ? (
+                  llmProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))
+                ) : (
+                  <>
+                    <option value="gemini">Google Gemini</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="anthropic">Anthropic Claude</option>
+                    <option value="openai_compatible">OpenAI-Compatible (Ollama / OpenRouter / DeepSeek)</option>
+                  </>
+                )}
               </select>
             </div>
             <div>
@@ -1173,20 +1560,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             />
           </div>
 
-          {/* All editable system prompts */}
-          <div className="pt-3 border-t border-slate-800 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* All editable system prompts (collapsible advanced) */}
+          <details className="pt-3 border-t border-slate-800">
+            <summary className="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-white">系統 Prompt 設定（可於 UI 直接編輯）</h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  記帳擷取 Prompt 支援佔位符：
-                  <code className="text-emerald-300">{'{{default_currency}}'}</code>、
-                  <code className="text-emerald-300">{'{{timezone}}'}</code>、
-                  <code className="text-emerald-300">{'{{categories}}'}</code>、
-                  <code className="text-emerald-300">{'{{payment_methods}}'}</code>、
-                  <code className="text-emerald-300">{'{{custom_instructions}}'}</code>
-                </p>
+                <h3 className="text-sm font-semibold text-white">📝 進階：系統 Prompt 設定（3 個 Prompt 可直接編輯）</h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">點擊展開修改記帳擷取 / 消費報告 / CSV 分類 System Prompt</p>
               </div>
+              <span className="text-[11px] text-emerald-300">展開 / 收合</span>
+            </summary>
+            <div className="space-y-3 mt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] text-slate-400">
+                記帳擷取 Prompt 支援佔位符：
+                <code className="text-emerald-300">{'{{default_currency}}'}</code>、
+                <code className="text-emerald-300">{'{{timezone}}'}</code>、
+                <code className="text-emerald-300">{'{{categories}}'}</code>、
+                <code className="text-emerald-300">{'{{payment_methods}}'}</code>、
+                <code className="text-emerald-300">{'{{custom_instructions}}'}</code>
+              </p>
               <button
                 type="button"
                 onClick={resetLLMPrompts}
@@ -1234,11 +1626,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
               />
             </div>
-          </div>
+            </div>
+          </details>
 
           {/* LLM Connection Tester */}
-          <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
-            <div className="text-xs font-semibold text-slate-300">測試目前畫面設定（無需先儲存）</div>
+          <details className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
+            <summary className="cursor-pointer list-none flex items-center justify-between text-xs font-semibold text-slate-300">
+              <span>🧪 測試目前畫面設定（無需先儲存）</span>
+              <span className="text-[11px] font-normal text-slate-400">點擊展開</span>
+            </summary>
+            <div className="space-y-2.5 mt-2.5">
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
@@ -1278,7 +1675,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 )}
               </div>
             )}
-          </div>
+            </div>
+          </details>
 
           <button
             type="submit"
@@ -1289,8 +1687,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </form>
       )}
 
-      {/* Email / IMAP */}
-      {tab === 'email' && emailCfg && (
+      {/* 3. Ingest Sources: Email / IMAP */}
+      {tab === 'sources' && emailCfg && (
         <div className="space-y-4">
           <form
             onSubmit={saveEmail}
@@ -1382,7 +1780,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
               <input
                 type="text"
-                placeholder="paypay, smbc-card, rakuten-card, amazon"
+                placeholder="alerts@bank.com, card-notify, stripe, amazon"
                 value={senderWhitelistText}
                 onChange={(e) => setSenderWhitelistText(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1395,7 +1793,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
               <input
                 type="text"
-                placeholder="利用のお知らせ, お支払い, receipt"
+                placeholder="receipt, payment, transaction, 消費通知"
                 value={subjectKeywordsText}
                 onChange={(e) => setSubjectKeywordsText(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1404,7 +1802,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             {emailCfg.last_sync_at && (
               <div className="text-xs text-slate-400">
-                上次同步：{new Date(emailCfg.last_sync_at).toLocaleString('zh-HK')} (UID:{' '}
+                上次同步：{new Date(emailCfg.last_sync_at).toLocaleString()} (UID:{' '}
                 {emailCfg.last_uid})
                 {emailCfg.last_error && (
                   <span className="text-red-400 ml-2">錯誤：{emailCfg.last_error}</span>
@@ -1450,9 +1848,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       )}
 
-      {/* CSV Profiles */}
-      {tab === 'csv' && (
-        <div className="space-y-4">
+      {/* CSV Profiles (inside Sources, collapsible) */}
+      {tab === 'sources' && (
+        <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+          <summary className="cursor-pointer list-none flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-white">📄 自訂 CSV 格式管理 ({csvProfiles.length})</h2>
+            <span className="text-[11px] text-slate-400">點擊展開（平時可用 CSV 匯入頁自動偵測）</span>
+          </summary>
+          <div className="space-y-4 mt-3">
           <form
             onSubmit={addCSVProfile}
             className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
@@ -1474,7 +1877,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
-                placeholder="格式名稱 (e.g. Amex JP)"
+                placeholder="格式名稱 (e.g. Visa / Bank CSV)"
                 value={newCSV.name || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, name: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1488,7 +1891,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               >
                 <option value="auto">編碼自動偵測 (UTF-8 / Shift-JIS)</option>
                 <option value="utf-8">UTF-8</option>
-                <option value="shift-jis">Shift-JIS (日本銀行常用)</option>
+                <option value="shift-jis">Shift-JIS</option>
               </select>
               <select
                 value={newCSV.sign_mode || 'positive_expense'}
@@ -1504,21 +1907,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
-                placeholder="日期欄名或索引 (e.g. 利用日 或 0)"
+                placeholder="日期欄名或索引 (e.g. Date 或 0)"
                 value={newCSV.date_column || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, date_column: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
               <input
                 type="text"
-                placeholder="商戶欄名或索引 (e.g. 取引先 或 1)"
+                placeholder="商戶欄名或索引 (e.g. Merchant 或 1)"
                 value={newCSV.merchant_column || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, merchant_column: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
               <input
                 type="text"
-                placeholder="金額欄名或索引 (e.g. 利用金額 或 2)"
+                placeholder="金額欄名或索引 (e.g. Amount 或 2)"
                 value={newCSV.amount_column || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, amount_column: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1534,14 +1937,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               />
               <input
                 type="text"
-                placeholder="有效支出類型 (e.g. 支払い)"
+                placeholder="有效支出類型 (e.g. Debit / Payment)"
                 value={newCSV.expense_type_values || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, expense_type_values: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
               <input
                 type="text"
-                placeholder="付款方式 (e.g. Amex)"
+                placeholder="付款方式 (e.g. Credit Card)"
                 value={newCSV.payment_method || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, payment_method: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1602,16 +2005,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </div>
             ))}
           </div>
-        </div>
+          </div>
+        </details>
       )}
 
-      {/* 4. Dedup */}
-      {tab === 'dedup' && (
-        <form
-          onSubmit={saveDedup}
-          className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3.5"
-        >
-          <h2 className="text-sm font-semibold text-white">重覆消費偵測參數</h2>
+      {/* 4. Dedup (inside Automation, collapsible) */}
+      {tab === 'automation' && (
+        <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+          <summary className="cursor-pointer list-none flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-white">🔀 跨來源去重偵測設定 (Dedup)</h2>
+            <span className="text-[11px] text-slate-400">點擊展開</span>
+          </summary>
+          <form onSubmit={saveDedup} className="space-y-3.5 mt-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Push / Email 去重時間窗（分鐘）</label>
@@ -1650,11 +2055,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           >
             儲存去重設定
           </button>
-        </form>
+          </form>
+        </details>
       )}
 
-      {/* Reports */}
-      {tab === 'reports' && (
+      {/* Reports (inside Notify & Reports) */}
+      {tab === 'notify' && (
         <div className="space-y-4">
           <form onSubmit={saveReports} className="space-y-4">
             {(
@@ -1740,12 +2146,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </div>
                   </div>
 
-                  {/* Per-report Channel Picker */}
+                  {/* Per-report Notification Target Picker */}
                   <div>
-                    <div className="text-xs text-slate-400 mb-1.5">選擇發送到邊個 Channel（Telegram / Webhook）：</div>
+                    <div className="text-xs text-slate-400 mb-1.5">
+                      選擇發送到邊個通知目標（可為日報 / 週報 / 月報分別揀唔同目標，例如 Telegram / Email / Discord / Slack）：
+                    </div>
                     {channels.length === 0 ? (
-                      <div className="text-xs text-amber-300">
-                        尚未設定任何通知 Channel，請先去「Telegram / Webhook」分頁新增。
+                      <div className="flex items-center gap-2 text-xs text-amber-300">
+                        <span>尚未設定任何通知目標。</span>
+                        <button
+                          type="button"
+                          onClick={() => setTab('notify')}
+                          className="underline text-emerald-300 hover:text-emerald-200"
+                        >
+                          立即去新增通知目標 →
+                        </button>
                       </div>
                     ) : (
                       <div className="flex flex-wrap gap-2">
@@ -1803,6 +2218,44 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               );
             })}
 
+            {/* Editable Report Message Template */}
+            <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+              <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">📝 進階：自訂報告排版模板 (Report Template)</h3>
+                <span className="text-[11px] text-slate-400">點擊展開</span>
+              </summary>
+              <div className="space-y-2.5 mt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-slate-400">
+                  可用佔位符：
+                  <code className="text-emerald-300">{'{{total_amount}}'}</code>、
+                  <code className="text-emerald-300">{'{{currency}}'}</code>、
+                  <code className="text-emerald-300">{'{{transaction_count}}'}</code>、
+                  <code className="text-emerald-300">{'{{income_line}}'}</code>、
+                  <code className="text-emerald-300">{'{{refund_line}}'}</code>、
+                  <code className="text-emerald-300">{'{{delta_line}}'}</code>、
+                  <code className="text-emerald-300">{'{{top_categories_block}}'}</code>、
+                  <code className="text-emerald-300">{'{{top_merchants_block}}'}</code>、
+                  <code className="text-emerald-300">{'{{ai_summary_block}}'}</code>
+                </p>
+                <button
+                  type="button"
+                  onClick={resetReportTemplate}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-xs hover:bg-slate-700"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> 重設預設模板
+                </button>
+              </div>
+              <textarea
+                rows={7}
+                placeholder="留空即使用系統預設報告排版..."
+                value={reportCfg.template || ''}
+                onChange={(e) => setReportCfg({ ...reportCfg, template: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
+              />
+              </div>
+            </details>
+
             <button
               type="submit"
               className="px-5 py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400"
@@ -1822,7 +2275,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       )}
 
-      {/* 5. Notifications */}
+      {/* 5. Notifications / Pluggable Targets */}
       {tab === 'notify' && (
         <div className="space-y-4">
           <form
@@ -1831,7 +2284,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           >
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-white">
-                {editingChannelId ? '編輯通知 Channel' : '新增通知 Channel (Telegram / Webhook)'}
+                {editingChannelId ? '編輯通知目標 (Notification Target)' : '新增通知目標 (Notification Target)'}
               </h2>
               {editingChannelId && (
                 <button
@@ -1846,61 +2299,106 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
-                placeholder="名稱 (e.g. 我嘅 Telegram)"
+                placeholder="目標名稱 (e.g. 個人 Telegram / 每月報告 Email)"
                 value={newChannel.name}
                 onChange={(e) => setNewChannel({ ...newChannel, name: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
               <select
                 value={newChannel.type}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const nextType = e.target.value;
+                  const meta = targetTypes.find((t) => t.type === nextType);
+                  const defaults: Record<string, string> = {};
+                  meta?.fields.forEach((f) => {
+                    if (f.default) defaults[f.key] = f.default;
+                  });
                   setNewChannel({
                     ...newChannel,
-                    type: e.target.value as 'telegram' | 'webhook',
-                  })
-                }
+                    type: nextType,
+                    fields: defaults,
+                    interactive_bot: nextType === 'telegram',
+                  });
+                }}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               >
-                <option value="telegram">Telegram Bot</option>
-                <option value="webhook">自訂 Webhook (POST JSON)</option>
+                {targetTypes.length > 0 ? (
+                  targetTypes.map((t) => (
+                    <option key={t.type} value={t.type}>
+                      {t.name}
+                    </option>
+                  ))
+                ) : (
+                  <>
+                    <option value="telegram">Telegram Bot</option>
+                    <option value="email">Email (SMTP)</option>
+                    <option value="discord">Discord Webhook</option>
+                    <option value="slack">Slack Webhook</option>
+                    <option value="ntfy">ntfy Push</option>
+                    <option value="webhook">通用 Webhook (HTTP POST)</option>
+                  </>
+                )}
               </select>
             </div>
 
-            {newChannel.type === 'telegram' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  placeholder="Bot Token (from @BotFather)"
-                  value={newChannel.bot_token}
-                  onChange={(e) => setNewChannel({ ...newChannel, bot_token: e.target.value })}
-                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  placeholder="Chat ID (e.g. 123456789)"
-                  value={newChannel.chat_id}
-                  onChange={(e) => setNewChannel({ ...newChannel, chat_id: e.target.value })}
-                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
-                />
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="url"
-                  placeholder="Webhook URL (https://...)"
-                  value={newChannel.url}
-                  onChange={(e) => setNewChannel({ ...newChannel, url: e.target.value })}
-                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  placeholder="Secret Header (X-MoneyEasy-Secret, 可留空)"
-                  value={newChannel.secret}
-                  onChange={(e) => setNewChannel({ ...newChannel, secret: e.target.value })}
-                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
-                />
-              </div>
-            )}
+            {(() => {
+              const activeMeta = targetTypes.find((t) => t.type === newChannel.type);
+              if (!activeMeta) return null;
+              return (
+                <div className="space-y-2.5">
+                  {activeMeta.description && (
+                    <div className="text-xs text-slate-400">{activeMeta.description}</div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {activeMeta.fields.map((field) => {
+                      const val = newChannel.fields[field.key] ?? field.default ?? '';
+                      if (field.type === 'textarea') {
+                        return (
+                          <div key={field.key} className="sm:col-span-2">
+                            <label className="block text-xs text-slate-400 mb-1">
+                              {field.label}
+                              {field.required ? ' *' : ''}
+                            </label>
+                            <textarea
+                              rows={3}
+                              placeholder={field.placeholder}
+                              value={val}
+                              onChange={(e) =>
+                                setNewChannel({
+                                  ...newChannel,
+                                  fields: { ...newChannel.fields, [field.key]: e.target.value },
+                                })
+                              }
+                              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+                            />
+                          </div>
+                        );
+                      }
+                      return (
+                        <div key={field.key}>
+                          <label className="block text-xs text-slate-400 mb-1">
+                            {field.label}
+                            {field.required ? ' *' : ''}
+                          </label>
+                          <input
+                            type={field.type}
+                            placeholder={field.placeholder}
+                            value={val}
+                            onChange={(e) =>
+                              setNewChannel({
+                                ...newChannel,
+                                fields: { ...newChannel.fields, [field.key]: e.target.value },
+                              })
+                            }
+                            className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="flex flex-wrap gap-3 pt-1">
               {ALL_EVENTS.map((ev) => {
@@ -2022,87 +2520,69 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       )}
 
-      {/* 6. iOS Shortcut & Backup */}
-      {tab === 'ios' && (
-        <div className="space-y-4">
-          <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-            <h2 className="text-sm font-semibold text-white">iOS Shortcut / Push Endpoint 設定</h2>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Endpoint URL (POST)</label>
-              <div className="flex gap-2">
-                <input
-                  readOnly
-                  value={pushEndpoint}
-                  className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-emerald-300"
-                />
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(pushEndpoint);
-                    flash('已複製 Endpoint URL');
-                  }}
-                  className="px-3 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs flex items-center gap-1"
-                >
-                  <Copy className="w-3.5 h-3.5" /> 複製
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Ingest API Key (`X-API-Key`)</label>
-              <div className="flex gap-2">
-                <input
-                  readOnly
-                  value={settings.security.api_key}
-                  className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-amber-300"
-                />
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(settings.security.api_key);
-                    flash('已複製 API Key');
-                  }}
-                  className="px-3 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs flex items-center gap-1"
-                >
-                  <Copy className="w-3.5 h-3.5" /> 複製
-                </button>
-                <button
-                  onClick={async () => {
-                    if (!confirm('重新產生 API Key 會令舊 Shortcut 失效，確定？')) return;
-                    await api.rotateAPIKey();
-                    onRefreshAll();
-                    flash('已更新 API Key');
-                  }}
-                  className="px-3 py-2 rounded-xl bg-amber-500/20 text-amber-300 text-xs flex items-center gap-1"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" /> 重設
-                </button>
-              </div>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 space-y-1.5">
-              <div className="font-semibold text-white">iOS 捷徑（Shortcut）設定步驟：</div>
-              <ol className="list-decimal list-inside space-y-1 text-slate-400">
-                <li>新增動作「取得 URL 的內容 (Get Contents of URL)」。</li>
-                <li>URL 貼上上面個 Endpoint，方法揀 <code className="text-emerald-300">POST</code>。</li>
-                <li>標頭 (Headers) 加 <code className="text-emerald-300">X-API-Key</code> = 上面嘅 API Key。</li>
-                <li>要求內文揀 JSON（加 <code className="text-emerald-300">app</code>、<code className="text-emerald-300">title</code>、<code className="text-emerald-300">body</code>），或直接傳純文字 <code className="text-emerald-300">text</code> 都得。</li>
-              </ol>
+      {/* Push Webhook / Device Automation (inside Sources) */}
+      {tab === 'sources' && (
+        <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+          <h2 className="text-sm font-semibold text-white">Push Webhook / 裝置自動化設定</h2>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Endpoint URL (POST)</label>
+            <div className="flex gap-2">
+              <input
+                readOnly
+                value={pushEndpoint}
+                className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-emerald-300"
+              />
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(pushEndpoint);
+                  flash('已複製 Endpoint URL');
+                }}
+                className="px-3 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs flex items-center gap-1"
+              >
+                <Copy className="w-3.5 h-3.5" /> 複製
+              </button>
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-            <h2 className="text-sm font-semibold text-white">設定及規則備份 (Export / Import JSON)</h2>
-            <div className="flex flex-wrap gap-2">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Ingest API Key (`X-API-Key`)</label>
+            <div className="flex gap-2">
+              <input
+                readOnly
+                value={settings.security.api_key}
+                className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-amber-300"
+              />
               <button
-                onClick={handleExport}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white"
+                onClick={() => {
+                  navigator.clipboard.writeText(settings.security.api_key);
+                  flash('已複製 API Key');
+                }}
+                className="px-3 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs flex items-center gap-1"
               >
-                <Download className="w-4 h-4" /> 匯出所有設定 JSON
+                <Copy className="w-3.5 h-3.5" /> 複製
               </button>
-              <label className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-xs font-medium text-emerald-300 cursor-pointer">
-                <Upload className="w-4 h-4" /> 匯入設定 JSON
-                <input type="file" accept="application/json" onChange={handleImport} className="hidden" />
-              </label>
+              <button
+                onClick={async () => {
+                  if (!confirm('重新產生 API Key 會令舊裝置自動化 / Webhook 失效，確定？')) return;
+                  await api.rotateAPIKey();
+                  onRefreshAll();
+                  flash('已更新 API Key');
+                }}
+                className="px-3 py-2 rounded-xl bg-amber-500/20 text-amber-300 text-xs flex items-center gap-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> 重設
+              </button>
             </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 space-y-1.5">
+            <div className="font-semibold text-white">自動化轉發設定步驟（支援 iOS 捷徑 / Android Tasker / MacroDroid / 任何 Webhook）：</div>
+            <ol className="list-decimal list-inside space-y-1 text-slate-400">
+              <li>新增 HTTP 請求動作（例如 iOS 捷徑「取得 URL 的內容」或 Android Tasker HTTP Request）。</li>
+              <li>URL 貼上上面個 Endpoint，方法揀 <code className="text-emerald-300">POST</code>。</li>
+              <li>標頭 (Headers) 加 <code className="text-emerald-300">X-API-Key</code> = 上面嘅 API Key。</li>
+              <li>要求內文揀 JSON（加 <code className="text-emerald-300">app</code>、<code className="text-emerald-300">title</code>、<code className="text-emerald-300">body</code>），或直接傳純文字 <code className="text-emerald-300">text</code> 都得。</li>
+            </ol>
           </div>
         </div>
       )}

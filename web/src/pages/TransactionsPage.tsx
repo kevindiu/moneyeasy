@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Download, Search } from 'lucide-react';
 import { api } from '../api/client';
+import { useI18n } from '../i18n';
 import type { Category, Transaction, TxType } from '../types';
 import { formatMoney, getTxTypeMeta } from './DashboardPage';
 
@@ -17,9 +18,11 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   defaultCurrency = 'USD',
   onEditTx,
 }) => {
+  const { t } = useI18n();
   const [txs, setTxs] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  const [tag, setTag] = useState('');
   const [month, setMonth] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [source, setSource] = useState('');
@@ -29,7 +32,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     let active = true;
     setLoading(true);
     api
-      .listTransactions({ month, category_id: categoryId, source, tx_type: txType, q: query })
+      .listTransactions({ month, category_id: categoryId, source, tx_type: txType, tag, q: query })
       .then((res) => {
         if (active) setTxs(res);
       })
@@ -39,7 +42,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     return () => {
       active = false;
     };
-  }, [month, categoryId, source, txType, query, refreshKey]);
+  }, [month, categoryId, source, txType, tag, query, refreshKey]);
 
   const netSpend = txs.reduce((sum, t) => {
     if (t.tx_type === 'income' || t.tx_type === 'transfer') return sum;
@@ -51,7 +54,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl font-bold text-white">交易紀錄</h1>
+        <h1 className="text-xl font-bold text-white">{t('tx.title')}</h1>
         <div className="flex items-center gap-3">
           <span className="text-xs text-slate-400">
             {txs.length} 筆 · 淨支出 {formatMoney(netSpend, displayCurrency)}
@@ -60,27 +63,34 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
           <button
             type="button"
             onClick={() =>
-              api.downloadTransactionsCSV({ month, category_id: categoryId, source, tx_type: txType, q: query })
+              api.downloadTransactionsCSV({ month, category_id: categoryId, source, tx_type: txType, tag, q: query })
             }
             className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-emerald-300 border border-slate-700"
           >
-            <Download className="w-3.5 h-3.5" /> 匯出 CSV
+            <Download className="w-3.5 h-3.5" /> {t('tx.exportCsv')}
           </button>
         </div>
       </div>
 
       {/* Filters */}
-      <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+      <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
         <div className="relative sm:col-span-2">
           <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="搜尋商戶 / 備註 / 付款方式..."
+            placeholder={t('tx.searchPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus:border-emerald-500"
           />
         </div>
+        <input
+          type="text"
+          placeholder={t('tx.tagPlaceholder')}
+          value={tag}
+          onChange={(e) => setTag(e.target.value)}
+          className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus:border-emerald-500"
+        />
         <select
           value={categoryId}
           onChange={(e) => setCategoryId(e.target.value)}
@@ -173,6 +183,18 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
                           <CheckCircle2 className="w-2.5 h-2.5" /> 已對數
                         </span>
                       )}
+                      {(tx.tags || []).map((tg) => (
+                        <span
+                          key={tg}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTag(tg);
+                          }}
+                          className="px-1.5 py-0.5 rounded bg-purple-500/15 text-[10px] text-purple-300 hover:bg-purple-500/25"
+                        >
+                          #{tg}
+                        </span>
+                      ))}
                       {tx.note && <span className="text-slate-500 truncate max-w-44">({tx.note})</span>}
                     </div>
                   </div>

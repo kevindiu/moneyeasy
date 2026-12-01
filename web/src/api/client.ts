@@ -63,15 +63,20 @@ export const api = {
   authVerify: (password: string) =>
     request<{ ok: boolean }>('/auth/verify', { method: 'POST', body: JSON.stringify({ password }) }),
 
-  getDashboard: (month?: string) =>
-    request<DashboardSummary>(`/dashboard${month ? `?month=${encodeURIComponent(month)}` : ''}`),
+  getDashboard: (period: 'day' | 'week' | 'month' | 'year' = 'month', date?: string) => {
+    const qs = new URLSearchParams();
+    qs.set('period', period);
+    if (date) qs.set('date', date);
+    return request<DashboardSummary>(`/dashboard?${qs.toString()}`);
+  },
 
-  listTransactions: (params: { month?: string; category_id?: string; source?: string; tx_type?: string; q?: string } = {}) => {
+  listTransactions: (params: { month?: string; category_id?: string; source?: string; tx_type?: string; tag?: string; q?: string } = {}) => {
     const qs = new URLSearchParams();
     if (params.month) qs.set('month', params.month);
     if (params.category_id) qs.set('category_id', params.category_id);
     if (params.source) qs.set('source', params.source);
     if (params.tx_type) qs.set('tx_type', params.tx_type);
+    if (params.tag) qs.set('tag', params.tag);
     if (params.q) qs.set('q', params.q);
     const query = qs.toString();
     return request<Transaction[]>(`/transactions${query ? `?${query}` : ''}`);
@@ -84,6 +89,7 @@ export const api = {
     category_id: string;
     payment_method: string;
     occurred_at: string;
+    tags?: string[];
     note: string;
   }) => request<Transaction>('/transactions', { method: 'POST', body: JSON.stringify(data) }),
   updateTransaction: (
@@ -97,6 +103,7 @@ export const api = {
       payment_method: string;
       occurred_at: string;
       is_reconciled: boolean;
+      tags?: string[];
       note: string;
     },
   ) => request<Transaction>(`/transactions/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -187,12 +194,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  downloadTransactionsCSV: async (params: { month?: string; category_id?: string; source?: string; tx_type?: string; q?: string } = {}) => {
+  downloadTransactionsCSV: async (params: { month?: string; category_id?: string; source?: string; tx_type?: string; tag?: string; q?: string } = {}) => {
     const qs = new URLSearchParams();
     if (params.month) qs.set('month', params.month);
     if (params.category_id) qs.set('category_id', params.category_id);
     if (params.source) qs.set('source', params.source);
     if (params.tx_type) qs.set('tx_type', params.tx_type);
+    if (params.tag) qs.set('tag', params.tag);
     if (params.q) qs.set('q', params.q);
     const q = qs.toString();
     const headers = new Headers();
@@ -247,6 +255,7 @@ export const api = {
     request<Rule>(`/rules/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteRule: (id: string) => request<{ deleted: boolean }>(`/rules/${id}`, { method: 'DELETE' }),
 
+  listChannelTypes: () => request<import('../types').NotificationTargetMeta[]>('/channels/types'),
   listChannels: () => request<NotificationChannel[]>('/channels'),
   createChannel: (data: Partial<NotificationChannel>) =>
     request<NotificationChannel>('/channels', { method: 'POST', body: JSON.stringify(data) }),
@@ -281,6 +290,34 @@ export const api = {
   exportConfig: () => request<unknown>('/config/export'),
   importConfig: (data: unknown) =>
     request<{ imported: boolean }>('/config/import', { method: 'POST', body: JSON.stringify(data) }),
+  listLLMProviders: () => request<import('../types').LLMProviderMeta[]>('/settings/llm/providers'),
+  getDefaultReportTemplate: () => request<{ template: string }>('/reports/template/default'),
+  detectCSVFile: async (file: File): Promise<import('../types').CSVDetectResult> => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const headers = new Headers();
+    const pw = getSavedPassword();
+    if (pw) headers.set('X-App-Password', pw);
+    const res = await fetch('/api/v1/csv/detect', { method: 'POST', headers, body: fd });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+  detectCSVText: (csvText: string) =>
+    request<import('../types').CSVDetectResult>('/csv/detect', {
+      method: 'POST',
+      body: JSON.stringify({ csv_text: csvText }),
+    }),
+  listRecurring: () => request<import('../types').RecurringRule[]>('/recurring'),
+  createRecurring: (data: Partial<import('../types').RecurringRule>) =>
+    request<import('../types').RecurringRule>('/recurring', { method: 'POST', body: JSON.stringify(data) }),
+  updateRecurring: (id: string, data: Partial<import('../types').RecurringRule>) =>
+    request<import('../types').RecurringRule>(`/recurring/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteRecurring: (id: string) => request<{ deleted: boolean }>(`/recurring/${id}`, { method: 'DELETE' }),
+  runRecurringNow: () => request<{ created_count: number }>('/recurring/run', { method: 'POST' }),
+
   listRegionPresets: () => request<import('../types').RegionPreset[]>('/presets/regions'),
   applyRegionPreset: (preset_id: string, include_csv_profiles = true) =>
     request<AllSettings>('/presets/regions/apply', {

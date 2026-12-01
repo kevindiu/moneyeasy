@@ -68,6 +68,18 @@ func TestShiftJISPayPayCSVPreviewAndCommit(t *testing.T) {
 		t.Fatalf("CreateTransaction dupCand: %v", err)
 	}
 
+	// Load Japan preset's PayPay CSV profile for this Shift-JIS test
+	jpPreset, _ := domain.FindRegionPreset("jp")
+	for _, prof := range jpPreset.CSVProfiles {
+		p := prof
+		_ = store.CreateCSVProfile(ctx, &p)
+	}
+	_ = store.SaveSetting(ctx, "general", domain.GeneralSettings{
+		DefaultCurrency: "JPY",
+		Timezone:        "Asia/Tokyo",
+		PaymentMethods:  jpPreset.PaymentMethods,
+	})
+
 	csvUTF8 := "取引日,取引内容,出金金額（円）,取引先\n" +
 		"2026/12/01 12:31:00,支払い,\"850\",セブン-イレブン\n" +
 		"2026/12/01 15:00:00,チャージ,5000,銀行口座\n" +

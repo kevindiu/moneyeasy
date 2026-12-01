@@ -97,7 +97,11 @@ func TestGenerateAndDispatchReportToSelectedChannel(t *testing.T) {
 	_ = store.CreateChannel(ctx, ch1)
 	_ = store.CreateChannel(ctx, ch2)
 
-	// Enable daily schedule targeting ch1 only
+	// Enable daily schedule targeting ch1 only (in Asia/Tokyo timezone matching test clock)
+	_ = store.SaveSetting(ctx, "general", domain.GeneralSettings{
+		DefaultCurrency: "JPY",
+		Timezone:        "Asia/Tokyo",
+	})
 	_ = store.SaveSetting(ctx, "reports", domain.ReportSettings{
 		Daily: domain.ReportScheduleConfig{
 			Enabled:      true,

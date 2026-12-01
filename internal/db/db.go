@@ -88,8 +88,34 @@ func (s *Store) migrate() error {
 	if err := s.ensureColumn("transactions", "tx_type", "TEXT NOT NULL DEFAULT 'expense'"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("transactions", "tags_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_transactions_tx_type ON transactions(tx_type);`); err != nil {
 		return fmt.Errorf("create tx_type index: %w", err)
+	}
+	if _, err := s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS recurring_rules (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			tx_type TEXT NOT NULL DEFAULT 'expense',
+			amount REAL NOT NULL,
+			currency TEXT NOT NULL DEFAULT 'USD',
+			merchant TEXT NOT NULL DEFAULT '',
+			category_id TEXT NOT NULL DEFAULT '',
+			payment_method TEXT NOT NULL DEFAULT '',
+			tags_json TEXT NOT NULL DEFAULT '[]',
+			note TEXT NOT NULL DEFAULT '',
+			frequency TEXT NOT NULL DEFAULT 'monthly',
+			day_of_week INTEGER NOT NULL DEFAULT 1,
+			day_of_month INTEGER NOT NULL DEFAULT 1,
+			next_run_date TEXT NOT NULL,
+			last_run_date TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+	`); err != nil {
+		return fmt.Errorf("create recurring_rules table: %w", err)
 	}
 	return nil
 }
@@ -154,23 +180,23 @@ func (s *Store) seedDefaults(ctx context.Context) error {
 	if ruleCount == 0 {
 		defaultRules := []domain.Rule{
 			{
-				ID:        "rule_promo_jp",
-				Name:      "日文推廣/廣告黑名單",
+				ID:        "rule_promo_default",
+				Name:      "推廣 / 廣告與驗證碼黑名單",
 				Scope:     "push",
 				RuleType:  "keyword_blacklist",
-				Pattern:   "キャンペーン|クーポン|抽選|お得|ポイント付与|お知らせ|還元祭",
+				Pattern:   "promo|coupon|discount|campaign|unsubscribe|otp|verification code|優惠|抽獎|廣告|驗證碼|キャンペーン|クーポン|抽選|お得|ポイント付与|還元祭",
 				MatchType: "regex",
-				Action:    domain.RuleAction{Reason: "Promo/notification keyword blacklist"},
+				Action:    domain.RuleAction{Reason: "Promo/OTP keyword blacklist"},
 				Priority:  10,
 				Enabled:   true,
 				CreatedAt: time.Now().UTC(),
 			},
 			{
 				ID:        "rule_konbini_cat",
-				Name:      "日本便利店自動分類",
+				Name:      "便利店自動分類",
 				Scope:     "all",
 				RuleType:  "categorize",
-				Pattern:   "セブン-イレブン|セブンイレブン|ローソン|ファミリーマート|7-Eleven|Lawson|FamilyMart|ミニストップ",
+				Pattern:   "7-Eleven|7-11|Circle K|OK便利店|Lawson|FamilyMart|セブン-イレブン|セブンイレブン|ローソン|ファミリーマート|ミニストップ",
 				MatchType: "regex",
 				Action:    domain.RuleAction{CategoryID: "cat_konbini"},
 				Priority:  20,
@@ -186,9 +212,9 @@ func (s *Store) seedDefaults(ctx context.Context) error {
 	}
 
 	if err := s.seedSettingIfMissing(ctx, "general", domain.GeneralSettings{
-		DefaultCurrency: "JPY",
-		Timezone:        "Asia/Tokyo",
-		PaymentMethods:  []string{"PayPay", "Credit Card", "Suica / IC", "Apple Pay", "Cash"},
+		DefaultCurrency: "USD",
+		Timezone:        "UTC",
+		PaymentMethods:  []string{"Credit Card", "Debit Card", "Apple Pay", "Google Pay", "Bank Transfer", "Cash"},
 	}); err != nil {
 		return err
 	}
@@ -199,7 +225,7 @@ func (s *Store) seedDefaults(ctx context.Context) error {
 		APIKey:                    "",
 		BaseURL:                   "",
 		ConfidenceThreshold:       0.7,
-		CustomInstructions:        "PayPay 增值/チャージ、點數回贈(ポイント付与)、或 OTP 驗證碼通知唔算支出 (is_expense=false)。銀行扣款成功或商店消費通知先算支出。",
+		CustomInstructions:        "OTPs, login alerts, promotional messages, and internal self-transfers are not expenses (is_expense=false). Record actual spending as tx_type=expense, refunds as tx_type=refund, and income/salary as tx_type=income.",
 		ExtractionSystemPrompt:    llm.DefaultExtractionSystemPrompt,
 		ReportSystemPrompt:        llm.DefaultReportSystemPrompt,
 		CSVCategorizeSystemPrompt: llm.DefaultCSVCategorizeSystemPrompt,
@@ -217,11 +243,11 @@ func (s *Store) seedDefaults(ctx context.Context) error {
 
 	if err := s.seedSettingIfMissing(ctx, "email", domain.EmailSettings{
 		IMAPEnabled:         false,
-		IMAPHost:            "imap.gmail.com",
+		IMAPHost:            "",
 		IMAPPort:            993,
 		IMAPFolder:          "INBOX",
 		PollIntervalMinutes: 5,
-		SenderWhitelist:     []string{"paypay", "smbc-card", "rakuten-card", "amazon", "apple"},
+		SenderWhitelist:     []string{},
 		SubjectKeywords:     []string{},
 	}); err != nil {
 		return err
@@ -234,59 +260,15 @@ func (s *Store) seedDefaults(ctx context.Context) error {
 	if csvCount == 0 {
 		profiles := []domain.CSVProfile{
 			{
-				ID:                "csv_paypay_jp",
-				Name:              "PayPay CSV (日本)",
-				Encoding:          "auto",
-				Delimiter:         ",",
-				SkipRows:          0,
-				DateColumn:        "取引日",
-				MerchantColumn:    "取引先",
-				AmountColumn:      "出金金額（円）",
-				TypeColumn:        "取引内容",
-				ExpenseTypeValues: "支払い",
-				Currency:          "JPY",
-				PaymentMethod:     "PayPay",
-				SignMode:          "positive_expense",
-				CreatedAt:         time.Now().UTC(),
-			},
-			{
-				ID:             "csv_rakuten_jp",
-				Name:           "樂天卡 Rakuten Card CSV",
-				Encoding:       "auto",
-				Delimiter:      ",",
-				SkipRows:       0,
-				DateColumn:     "利用日",
-				MerchantColumn: "利用店名・商品名",
-				AmountColumn:   "利用金額",
-				Currency:       "JPY",
-				PaymentMethod:  "Rakuten Card",
-				SignMode:       "positive_expense",
-				CreatedAt:      time.Now().UTC(),
-			},
-			{
-				ID:             "csv_smbc_jp",
-				Name:           "SMBC 三井住友卡 CSV",
-				Encoding:       "auto",
-				Delimiter:      ",",
-				SkipRows:       1,
-				DateColumn:     "0",
-				MerchantColumn: "1",
-				AmountColumn:   "2",
-				Currency:       "JPY",
-				PaymentMethod:  "SMBC Card",
-				SignMode:       "positive_expense",
-				CreatedAt:      time.Now().UTC(),
-			},
-			{
 				ID:             "csv_generic",
-				Name:           "通用信用卡 CSV (Generic)",
+				Name:           "通用銀行 / 信用卡 CSV (Generic)",
 				Encoding:       "auto",
 				Delimiter:      ",",
 				SkipRows:       0,
 				DateColumn:     "Date",
 				MerchantColumn: "Merchant",
 				AmountColumn:   "Amount",
-				Currency:       "JPY",
+				Currency:       "USD",
 				PaymentMethod:  "Credit Card",
 				SignMode:       "positive_expense",
 				CreatedAt:      time.Now().UTC(),
