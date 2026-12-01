@@ -16,7 +16,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { InboxPage } from './pages/InboxPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
-import type { AllSettings, Category, RawEvent, Transaction } from './types';
+import type { AllSettings, Category, RawEvent, Transaction, TxType } from './types';
 
 type Tab = 'dashboard' | 'transactions' | 'inbox' | 'csv' | 'settings';
 
@@ -105,6 +105,7 @@ export function App() {
   };
 
   const handleModalSubmit = async (data: {
+    tx_type: TxType;
     amount: number;
     currency: string;
     merchant: string;
@@ -270,6 +271,7 @@ export function App() {
             <TransactionsPage
               refreshKey={refreshKey}
               categories={categories}
+              defaultCurrency={settings?.general.default_currency || 'USD'}
               onEditTx={openEditTx}
             />
           )}
@@ -335,7 +337,7 @@ export function App() {
         initial={modalInitial}
         categories={categories}
         paymentMethods={settings?.general.payment_methods || []}
-        defaultCurrency={settings?.general.default_currency || 'JPY'}
+        defaultCurrency={settings?.general.default_currency || 'USD'}
         onClose={() => setModalOpen(false)}
         onSubmit={handleModalSubmit}
         onDelete={handleModalDelete}

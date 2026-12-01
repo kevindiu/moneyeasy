@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -11,8 +12,11 @@ import (
 	"github.com/kevindiu/moneyeasy/internal/db"
 	"github.com/kevindiu/moneyeasy/internal/domain"
 	"github.com/kevindiu/moneyeasy/internal/ingest"
+	"github.com/kevindiu/moneyeasy/internal/llm"
 	"github.com/kevindiu/moneyeasy/internal/notify"
 )
+
+type LLMFactory func(cfg domain.LLMSettings) (llm.Provider, error)
 
 type RowStatus string
 
@@ -59,11 +63,12 @@ type PreviewSummary struct {
 
 // PreviewResponse is returned by POST /api/v1/csv/preview.
 type PreviewResponse struct {
-	ProfileID        string         `json:"profile_id"`
-	ProfileName      string         `json:"profile_name"`
-	DetectedEncoding string         `json:"detected_encoding"`
-	Summary          PreviewSummary `json:"summary"`
-	Rows             []PreviewRow   `json:"rows"`
+	ProfileID          string         `json:"profile_id"`
+	ProfileName        string         `json:"profile_name"`
+	DetectedEncoding   string         `json:"detected_encoding"`
+	AICategorizedCount int            `json:"ai_categorized_count"`
+	Summary            PreviewSummary `json:"summary"`
+	Rows               []PreviewRow   `json:"rows"`
 }
 
 // CommitRow represents the user's confirmed decision for a single row.
@@ -92,8 +97,8 @@ type CommitResponse struct {
 	SkippedCount    int `json:"skipped_count"`
 }
 
-// Preview parses a CSV file and compares every row against existing transactions.
-func Preview(ctx context.Context, store *db.Store, raw []byte, profileID string) (*PreviewResponse, error) {
+// Preview parses a CSV file, compares rows against existing transactions, and optionally batch-categorizes unknown merchants via LLM.
+func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []byte, profileID string, useAI bool) (*PreviewResponse, error) {
 	profile, err := store.GetCSVProfile(ctx, profileID)
 	if err != nil {
 		return nil, fmt.Errorf("load csv profile: %w", err)
@@ -150,6 +155,8 @@ func Preview(ctx context.Context, store *db.Store, raw []byte, profileID string)
 		Rows:             make([]PreviewRow, 0, len(parsed)),
 	}
 
+	unmatchedNewIndices := make([]int, 0)
+
 	for _, r := range parsed {
 		resp.Summary.Total++
 		pr := PreviewRow{
@@ -173,9 +180,11 @@ func Preview(ctx context.Context, store *db.Store, raw []byte, profileID string)
 			continue
 		}
 
+		matchedRuleCat := false
 		if ruleCat, rulePM, ok := ingest.EvaluateCategorizeRules(rules, "all", r.Merchant, r.RawLine); ok {
 			if ruleCat != "" {
 				pr.CategoryID = ruleCat
+				matchedRuleCat = true
 			}
 			if rulePM != "" {
 				pr.PaymentMethod = rulePM
@@ -202,10 +211,99 @@ func Preview(ctx context.Context, store *db.Store, raw []byte, profileID string)
 		pr.Status = StatusNew
 		pr.SuggestedAction = ActionImportNew
 		resp.Summary.New++
+		if !matchedRuleCat && strings.TrimSpace(pr.Merchant) != "" {
+			unmatchedNewIndices = append(unmatchedNewIndices, len(resp.Rows))
+		}
 		resp.Rows = append(resp.Rows, pr)
 	}
 
+	if useAI && llmFactory != nil && len(unmatchedNewIndices) > 0 {
+		resp.AICategorizedCount = batchCategorizeRows(ctx, llmFactory, settings.LLM, cats, resp.Rows, unmatchedNewIndices)
+	}
+
 	return resp, nil
+}
+
+func batchCategorizeRows(
+	ctx context.Context,
+	llmFactory LLMFactory,
+	llmCfg domain.LLMSettings,
+	cats []domain.Category,
+	rows []PreviewRow,
+	indices []int,
+) int {
+	cfg := llm.ApplyEnvFallback(llmCfg)
+	provider, err := llmFactory(cfg)
+	if err != nil {
+		return 0
+	}
+
+	seen := make(map[string]bool)
+	merchants := make([]string, 0, len(indices))
+	for _, idx := range indices {
+		m := strings.TrimSpace(rows[idx].Merchant)
+		if m != "" && !seen[m] {
+			seen[m] = true
+			merchants = append(merchants, m)
+		}
+	}
+	if len(merchants) == 0 {
+		return 0
+	}
+
+	catNames := make([]string, 0, len(cats))
+	for _, c := range cats {
+		catNames = append(catNames, c.Name)
+	}
+
+	sysPrompt := llm.BuildCSVCategorizePrompt(cfg.CSVCategorizeSystemPrompt, catNames)
+	merchantsJSON, _ := json.Marshal(merchants)
+	userPrompt := "Classify these merchants:\n" + string(merchantsJSON)
+
+	rawResp, err := provider.CompleteText(ctx, sysPrompt, userPrompt)
+	if err != nil {
+		return 0
+	}
+
+	cleaned := strings.TrimSpace(rawResp)
+	if start, end := strings.Index(cleaned, "{"), strings.LastIndex(cleaned, "}"); start >= 0 && end > start {
+		cleaned = cleaned[start : end+1]
+	}
+
+	var mapping map[string]string
+	if err := json.Unmarshal([]byte(cleaned), &mapping); err != nil {
+		return 0
+	}
+
+	updated := 0
+	for _, idx := range indices {
+		m := strings.TrimSpace(rows[idx].Merchant)
+		suggested, ok := mapping[m]
+		if !ok || strings.TrimSpace(suggested) == "" {
+			continue
+		}
+		if cid := findCategoryID(cats, suggested); cid != "" {
+			rows[idx].CategoryID = cid
+			updated++
+		}
+	}
+	return updated
+}
+
+func findCategoryID(cats []domain.Category, name string) string {
+	name = strings.TrimSpace(name)
+	for _, c := range cats {
+		if strings.EqualFold(c.Name, name) || strings.EqualFold(c.ID, name) {
+			return c.ID
+		}
+	}
+	for _, c := range cats {
+		if strings.Contains(strings.ToLower(c.Name), strings.ToLower(name)) ||
+			strings.Contains(strings.ToLower(name), strings.ToLower(c.Name)) {
+			return c.ID
+		}
+	}
+	return ""
 }
 
 // Commit applies the user's confirmed CSV actions to the database and sends a summary notification.

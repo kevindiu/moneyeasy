@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kevindiu/moneyeasy/internal/db"
 	"github.com/kevindiu/moneyeasy/internal/domain"
@@ -281,5 +282,98 @@ func TestQuickParseAndReportEndpoints(t *testing.T) {
 	handler.ServeHTTP(recHealth, reqHealth)
 	if recHealth.Code != http.StatusOK || !strings.Contains(recHealth.Body.String(), `"version"`) {
 		t.Fatalf("expected health to return version, got %d: %s", recHealth.Code, recHealth.Body.String())
+	}
+
+	// 5. Rule tester dry-run
+	ruleCreate := `{"name":"Block OTP","scope":"push","rule_type":"keyword_blacklist","pattern":"OTP","match_type":"contains","priority":10,"enabled":true,"action":{"reason":"verification code"}}`
+	reqRule := httptest.NewRequest(http.MethodPost, "/api/v1/rules", bytes.NewBufferString(ruleCreate))
+	reqRule.Header.Set("Content-Type", "application/json")
+	recRule := httptest.NewRecorder()
+	handler.ServeHTTP(recRule, reqRule)
+	if recRule.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating rule, got %d: %s", recRule.Code, recRule.Body.String())
+	}
+
+	reqRuleTest := httptest.NewRequest(http.MethodPost, "/api/v1/rules/test", bytes.NewBufferString(`{"scope":"push","app_name":"com.bank.app","text":"Your OTP code is 123456"}`))
+	reqRuleTest.Header.Set("Content-Type", "application/json")
+	recRuleTest := httptest.NewRecorder()
+	handler.ServeHTTP(recRuleTest, reqRuleTest)
+	if recRuleTest.Code != http.StatusOK || !strings.Contains(recRuleTest.Body.String(), `"prefilter_skipped":true`) {
+		t.Fatalf("expected rule test dry-run to block OTP, got %d: %s", recRuleTest.Code, recRuleTest.Body.String())
+	}
+
+	// 6. LLM defaults endpoint returns all 3 editable system prompts
+	reqDef := httptest.NewRequest(http.MethodGet, "/api/v1/settings/llm/defaults", nil)
+	recDef := httptest.NewRecorder()
+	handler.ServeHTTP(recDef, reqDef)
+	if recDef.Code != http.StatusOK {
+		t.Fatalf("expected 200 on settings/llm/defaults, got %d: %s", recDef.Code, recDef.Body.String())
+	}
+	defBody := recDef.Body.String()
+	for _, key := range []string{"extraction_system_prompt", "report_system_prompt", "csv_categorize_system_prompt"} {
+		if !strings.Contains(defBody, key) {
+			t.Fatalf("expected %s in llm defaults response, got %s", key, defBody)
+		}
+	}
+}
+
+func TestTransactionTypesAndRegionPresets(t *testing.T) {
+	srv, handler, _ := newTestAPIServer(t)
+	ctx := context.Background()
+
+	// Seed 4 transaction types for current month
+	now := time.Now().UTC().Format(time.RFC3339)
+	reqs := []string{
+		`{"tx_type":"expense","amount":1000,"currency":"JPY","merchant":"Lunch","category_id":"cat_food","occurred_at":"` + now + `"}`,
+		`{"tx_type":"refund","amount":250,"currency":"JPY","merchant":"Refund","category_id":"cat_food","occurred_at":"` + now + `"}`,
+		`{"tx_type":"income","amount":5000,"currency":"JPY","merchant":"Salary","category_id":"cat_other","occurred_at":"` + now + `"}`,
+		`{"tx_type":"transfer","amount":300,"currency":"JPY","merchant":"Card Payoff","category_id":"cat_other","occurred_at":"` + now + `"}`,
+	}
+	for _, body := range reqs {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/transactions", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("failed to create tx (%s): %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Verify dashboard aggregation separates expense, refund, income, and excludes transfer
+	reqDash := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard", nil)
+	recDash := httptest.NewRecorder()
+	handler.ServeHTTP(recDash, reqDash)
+	if recDash.Code != http.StatusOK {
+		t.Fatalf("expected 200 on dashboard, got %d", recDash.Code)
+	}
+	var dash domain.DashboardSummary
+	if err := json.Unmarshal(recDash.Body.Bytes(), &dash); err != nil {
+		t.Fatalf("unmarshal dashboard: %v", err)
+	}
+	if dash.TotalAmount != 750 || dash.TotalRefund != 250 || dash.TotalIncome != 5000 || dash.NetAmount != 4250 {
+		t.Fatalf("unexpected dashboard tx_type math: %+v", dash)
+	}
+
+	// Verify presets list & apply HK preset
+	reqPresets := httptest.NewRequest(http.MethodGet, "/api/v1/presets/regions", nil)
+	recPresets := httptest.NewRecorder()
+	handler.ServeHTTP(recPresets, reqPresets)
+	if recPresets.Code != http.StatusOK || !strings.Contains(recPresets.Body.String(), `"hk"`) {
+		t.Fatalf("expected presets list containing hk, got %d %s", recPresets.Code, recPresets.Body.String())
+	}
+
+	reqApply := httptest.NewRequest(http.MethodPost, "/api/v1/presets/regions/apply", bytes.NewBufferString(`{"preset_id":"hk","include_csv_profiles":true}`))
+	reqApply.Header.Set("Content-Type", "application/json")
+	recApply := httptest.NewRecorder()
+	handler.ServeHTTP(recApply, reqApply)
+	if recApply.Code != http.StatusOK {
+		t.Fatalf("expected 200 applying hk preset, got %d %s", recApply.Code, recApply.Body.String())
+	}
+	settings, err := srv.store.GetAllSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetAllSettings: %v", err)
+	}
+	if settings.General.DefaultCurrency != "HKD" || settings.General.Timezone != "Asia/Hong_Kong" {
+		t.Fatalf("expected HKD and Asia/Hong_Kong after hk preset, got %+v", settings.General)
 	}
 }

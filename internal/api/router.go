@@ -75,6 +75,7 @@ func (s *Server) Router(staticDir string) http.Handler {
 			ui.Post("/rules", s.handleCreateRule)
 			ui.Put("/rules/{id}", s.handleUpdateRule)
 			ui.Delete("/rules/{id}", s.handleDeleteRule)
+			ui.Post("/rules/test", s.handleTestRules)
 
 			ui.Get("/channels", s.handleListChannels)
 			ui.Post("/channels", s.handleCreateChannel)
@@ -83,8 +84,13 @@ func (s *Server) Router(staticDir string) http.Handler {
 			ui.Post("/channels/{id}/test", s.handleTestChannel)
 
 			ui.Get("/settings", s.handleGetSettings)
+			ui.Get("/settings/llm/defaults", s.handleGetLLMDefaults)
+			ui.Post("/settings/llm/test", s.handleTestLLM)
 			ui.Put("/settings/{key}", s.handleUpdateSetting)
 			ui.Post("/settings/security/rotate-key", s.handleRotateAPIKey)
+
+			ui.Get("/presets/regions", s.handleListRegionPresets)
+			ui.Post("/presets/regions/apply", s.handleApplyRegionPreset)
 
 			ui.Get("/config/export", s.handleExportConfig)
 			ui.Post("/config/import", s.handleImportConfig)

@@ -43,6 +43,7 @@ type EmailInput struct {
 
 // ForceRecordInput allows rescuing any non-recorded RawEvent into a Transaction.
 type ForceRecordInput struct {
+	TxType        string  `json:"tx_type"`
 	Amount        float64 `json:"amount"`
 	Currency      string  `json:"currency"`
 	Merchant      string  `json:"merchant"`
@@ -265,17 +266,18 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 	}
 
 	res, err := provider.ExtractExpense(ctx, llm.ExtractRequest{
-		Source:             in.Source,
-		AppName:            in.AppOrSender,
-		Title:              in.TitleOrSubject,
-		Body:               in.Body,
-		RawText:            in.CombinedText,
-		ReceivedAt:         receivedAt,
-		DefaultCurrency:    settings.General.DefaultCurrency,
-		Timezone:           settings.General.Timezone,
-		Categories:         catNames,
-		PaymentMethods:     settings.General.PaymentMethods,
-		CustomInstructions: llmCfg.CustomInstructions,
+		Source:               in.Source,
+		AppName:              in.AppOrSender,
+		Title:                in.TitleOrSubject,
+		Body:                 in.Body,
+		RawText:              in.CombinedText,
+		ReceivedAt:           receivedAt,
+		DefaultCurrency:      settings.General.DefaultCurrency,
+		Timezone:             settings.General.Timezone,
+		Categories:           catNames,
+		PaymentMethods:       settings.General.PaymentMethods,
+		CustomInstructions:   llmCfg.CustomInstructions,
+		SystemPromptOverride: llmCfg.ExtractionSystemPrompt,
 	})
 	if err != nil {
 		return p.markNeedsReview(ctx, ev, "", "LLM 解析失敗: "+err.Error(), 0, nil)
@@ -374,6 +376,7 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 	}
 
 	tx := &domain.Transaction{
+		TxType:        domain.NormalizeTxType(res.TxType),
 		Amount:        res.Amount,
 		Currency:      currency,
 		Merchant:      strings.TrimSpace(res.Merchant),
@@ -436,6 +439,7 @@ func (p *Pipeline) ForceRecordEvent(ctx context.Context, eventID string, in Forc
 	}
 
 	tx := &domain.Transaction{
+		TxType:        domain.NormalizeTxType(in.TxType),
 		Amount:        in.Amount,
 		Currency:      currency,
 		Merchant:      strings.TrimSpace(in.Merchant),

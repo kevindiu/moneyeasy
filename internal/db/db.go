@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kevindiu/moneyeasy/internal/domain"
+	"github.com/kevindiu/moneyeasy/internal/llm"
 	_ "modernc.org/sqlite"
 )
 
@@ -83,6 +84,40 @@ func (s *Store) migrate() error {
 		if _, err := s.db.Exec(string(sqlBytes)); err != nil {
 			return fmt.Errorf("exec migration %s: %w", m, err)
 		}
+	}
+	if err := s.ensureColumn("transactions", "tx_type", "TEXT NOT NULL DEFAULT 'expense'"); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_transactions_tx_type ON transactions(tx_type);`); err != nil {
+		return fmt.Errorf("create tx_type index: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ensureColumn(table, column, colDef string) error {
+	rows, err := s.db.Query(fmt.Sprintf(`PRAGMA table_info(%s);`, table))
+	if err != nil {
+		return fmt.Errorf("pragma table_info(%s): %w", table, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return fmt.Errorf("scan table_info(%s): %w", table, err)
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s;`, table, column, colDef)); err != nil {
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
 	}
 	return nil
 }
@@ -159,12 +194,15 @@ func (s *Store) seedDefaults(ctx context.Context) error {
 	}
 
 	if err := s.seedSettingIfMissing(ctx, "llm", domain.LLMSettings{
-		Provider:            "gemini",
-		Model:               "gemini-2.5-flash",
-		APIKey:              "",
-		BaseURL:             "",
-		ConfidenceThreshold: 0.7,
-		CustomInstructions:  "PayPay 增值/チャージ、點數回贈(ポイント付与)、或 OTP 驗證碼通知唔算支出 (is_expense=false)。銀行扣款成功或商店消費通知先算支出。",
+		Provider:                  "gemini",
+		Model:                     "gemini-2.5-flash",
+		APIKey:                    "",
+		BaseURL:                   "",
+		ConfidenceThreshold:       0.7,
+		CustomInstructions:        "PayPay 增值/チャージ、點數回贈(ポイント付与)、或 OTP 驗證碼通知唔算支出 (is_expense=false)。銀行扣款成功或商店消費通知先算支出。",
+		ExtractionSystemPrompt:    llm.DefaultExtractionSystemPrompt,
+		ReportSystemPrompt:        llm.DefaultReportSystemPrompt,
+		CSVCategorizeSystemPrompt: llm.DefaultCSVCategorizeSystemPrompt,
 	}); err != nil {
 		return err
 	}

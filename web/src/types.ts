@@ -8,8 +8,11 @@ export interface Category {
   created_at?: string;
 }
 
+export type TxType = 'expense' | 'income' | 'refund' | 'transfer';
+
 export interface Transaction {
   id: string;
+  tx_type?: TxType;
   amount: number;
   currency: string;
   merchant: string;
@@ -95,6 +98,9 @@ export interface LLMSettings {
   base_url: string;
   confidence_threshold: number;
   custom_instructions: string;
+  extraction_system_prompt: string;
+  report_system_prompt: string;
+  csv_categorize_system_prompt: string;
 }
 
 export interface DedupSettings {
@@ -162,6 +168,7 @@ export interface CSVPreviewResponse {
   profile_id: string;
   profile_name: string;
   detected_encoding: string;
+  ai_categorized_count: number;
   summary: {
     total: number;
     new: number;
@@ -193,6 +200,8 @@ export interface ReportData {
   label: string;
   currency: string;
   total_amount: number;
+  total_income?: number;
+  total_refund?: number;
   prev_total_amount: number;
   delta_percent: number;
   transaction_count: number;
@@ -202,6 +211,7 @@ export interface ReportData {
 }
 
 export interface QuickParseResult {
+  tx_type?: TxType;
   amount: number;
   currency: string;
   merchant: string;
@@ -211,6 +221,18 @@ export interface QuickParseResult {
   confidence: number;
   reason: string;
   used_llm: boolean;
+}
+
+export interface RegionPreset {
+  id: string;
+  name: string;
+  description: string;
+  default_currency: string;
+  timezone: string;
+  payment_methods: string[];
+  custom_instructions: string;
+  sender_whitelist: string[];
+  csv_profiles: CSVProfile[];
 }
 
 export interface AllSettings {
@@ -242,6 +264,9 @@ export interface DashboardSummary {
   month: string;
   currency: string;
   total_amount: number;
+  total_income: number;
+  total_refund: number;
+  net_amount: number;
   transaction_count: number;
   needs_review_count: number;
   skipped_count: number;

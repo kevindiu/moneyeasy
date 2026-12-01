@@ -8,9 +8,13 @@ import {
   FileSpreadsheet,
   Filter,
   GitMerge,
+  Globe,
   Mail,
+  Pencil,
+  Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Sliders,
   Smartphone,
   Trash2,
@@ -22,6 +26,7 @@ import type {
   CSVProfile,
   Category,
   NotificationChannel,
+  RegionPreset,
   ReportData,
   ReportScheduleConfig,
   ReportSettings,
@@ -56,8 +61,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [msg, setMsg] = useState('');
 
   // General
-  const [currency, setCurrency] = useState(settings.general.default_currency || 'JPY');
-  const [timezone, setTimezone] = useState(settings.general.timezone || 'Asia/Tokyo');
+  const [currency, setCurrency] = useState(settings.general.default_currency || 'USD');
+  const [timezone, setTimezone] = useState(settings.general.timezone || 'UTC');
+  const [presets, setPresets] = useState<RegionPreset[]>([]);
+  const [applyingPreset, setApplyingPreset] = useState<string | null>(null);
   const [pmInput, setPmInput] = useState((settings.general.payment_methods || []).join(', '));
   const [newCatName, setNewCatName] = useState('');
   const [newCatIcon, setNewCatIcon] = useState('🏷️');
@@ -66,6 +73,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   // LLM
   const [llm, setLLM] = useState(settings.llm);
+  const [llmTesting, setLlmTesting] = useState(false);
+  const [llmTestSample, setLlmTestSample] = useState('PayPayでセブンイレブンにて850円支払い');
+  const [llmTestResult, setLlmTestResult] = useState<{
+    ok: boolean;
+    latency_ms: number;
+    error?: string;
+    extracted?: unknown;
+  } | null>(null);
 
   // Dedup
   const [dedup, setDedup] = useState(settings.dedup);
@@ -82,7 +97,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   // CSV Profiles
   const [csvProfiles, setCsvProfiles] = useState<CSVProfile[]>([]);
-  const [newCSV, setNewCSV] = useState<Partial<CSVProfile>>({
+  const [editingCSVId, setEditingCSVId] = useState<string | null>(null);
+  const emptyCSVForm = (): Partial<CSVProfile> => ({
     name: '',
     encoding: 'auto',
     delimiter: ',',
@@ -92,50 +108,53 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     amount_column: '',
     type_column: '',
     expense_type_values: '',
-    currency: 'JPY',
+    currency: settings.general.default_currency || 'USD',
     payment_method: '',
     sign_mode: 'positive_expense',
   });
+  const [newCSV, setNewCSV] = useState<Partial<CSVProfile>>(emptyCSVForm);
 
   // Rules
   const [rules, setRules] = useState<Rule[]>([]);
-  const [newRule, setNewRule] = useState<{
-    name: string;
-    scope: 'push' | 'email' | 'all';
-    rule_type: 'keyword_blacklist' | 'app_whitelist' | 'app_blacklist' | 'categorize';
-    pattern: string;
-    match_type: 'contains' | 'exact' | 'regex';
-    category_id: string;
-    payment_method: string;
-    reason: string;
-    priority: number;
-  }>({
-    name: '',
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [ruleTestInput, setRuleTestInput] = useState({
     scope: 'push',
-    rule_type: 'keyword_blacklist',
+    app_name: 'com.paypay.android',
+    merchant: '',
+    text: '',
+  });
+  const [ruleTesting, setRuleTesting] = useState(false);
+  const [ruleTestResult, setRuleTestResult] = useState<{
+    prefilter_skipped: boolean;
+    skip_reason?: string;
+    matched_categorize?: boolean;
+    category_id?: string;
+    category_name?: string;
+    payment_method?: string;
+  } | null>(null);
+  const emptyRuleForm = () => ({
+    name: '',
+    scope: 'push' as 'push' | 'email' | 'all',
+    rule_type: 'keyword_blacklist' as
+      | 'keyword_blacklist'
+      | 'app_whitelist'
+      | 'app_blacklist'
+      | 'categorize',
     pattern: '',
-    match_type: 'contains',
+    match_type: 'contains' as 'contains' | 'exact' | 'regex',
     category_id: '',
     payment_method: '',
     reason: '',
     priority: 50,
   });
+  const [newRule, setNewRule] = useState(emptyRuleForm);
 
   // Channels
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
-  const [newChannel, setNewChannel] = useState<{
-    name: string;
-    type: 'telegram' | 'webhook';
-    bot_token: string;
-    chat_id: string;
-    url: string;
-    secret: string;
-    ignore_rule_skips: boolean;
-    interactive_bot: boolean;
-    events: string[];
-  }>({
+  const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
+  const emptyChannelForm = () => ({
     name: '',
-    type: 'telegram',
+    type: 'telegram' as 'telegram' | 'webhook',
     bot_token: '',
     chat_id: '',
     url: '',
@@ -144,6 +163,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     interactive_bot: true,
     events: ['expense.recorded', 'event.skipped', 'event.needs_review'],
   });
+  const [newChannel, setNewChannel] = useState(emptyChannelForm);
 
   // Reports
   const defaultSchedule = (time: string, useAI: boolean): ReportScheduleConfig => ({
@@ -181,14 +201,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }, [settings]);
 
   const loadRulesAndChannels = async () => {
-    const [r, ch, profs] = await Promise.all([
+    const [r, ch, profs, regPresets] = await Promise.all([
       api.listRules(),
       api.listChannels(),
       api.listCSVProfiles(),
+      api.listRegionPresets(),
     ]);
     setRules(r);
     setChannels(ch);
     setCsvProfiles(profs);
+    setPresets(regPresets);
   };
 
   useEffect(() => {
@@ -198,6 +220,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const flash = (text: string) => {
     setMsg(text);
     setTimeout(() => setMsg(''), 3500);
+  };
+
+  const applyPreset = async (preset: RegionPreset) => {
+    setApplyingPreset(preset.id);
+    try {
+      await api.applyRegionPreset(preset.id, true);
+      await loadRulesAndChannels();
+      onRefreshAll();
+      flash(`✅ 已套用「${preset.name}」預設包（貨幣・時區・付款方式・CSV 格式）`);
+    } catch (err) {
+      flash(`❌ 套用失敗：${(err as Error).message}`);
+    } finally {
+      setApplyingPreset(null);
+    }
   };
 
   const saveGeneral = async (e: React.FormEvent) => {
@@ -252,6 +288,34 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     await api.updateLLMSettings(llm);
     onRefreshAll();
     flash('✅ 已儲存 LLM 設定');
+  };
+
+  const testLLMConnection = async () => {
+    setLlmTesting(true);
+    setLlmTestResult(null);
+    try {
+      const res = await api.testLLM(llm, llmTestSample);
+      setLlmTestResult(res);
+    } catch (err) {
+      setLlmTestResult({ ok: false, latency_ms: 0, error: (err as Error).message });
+    } finally {
+      setLlmTesting(false);
+    }
+  };
+
+  const resetLLMPrompts = async () => {
+    try {
+      const defaults = await api.getLLMDefaults();
+      setLLM({
+        ...llm,
+        extraction_system_prompt: defaults.extraction_system_prompt,
+        report_system_prompt: defaults.report_system_prompt,
+        csv_categorize_system_prompt: defaults.csv_categorize_system_prompt,
+      });
+      flash('↩️ 已載入預設系統 Prompt（記得按「儲存 LLM 設定」）');
+    } catch (err) {
+      flash(`❌ 讀取預設 Prompt 失敗: ${(err as Error).message}`);
+    }
   };
 
   const saveDedup = async (e: React.FormEvent) => {
@@ -311,23 +375,39 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const addCSVProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCSV.name?.trim() || !newCSV.date_column?.trim() || !newCSV.amount_column?.trim()) return;
-    await api.createCSVProfile(newCSV);
-    setNewCSV({
-      name: '',
-      encoding: 'auto',
-      delimiter: ',',
-      skip_rows: 0,
-      date_column: '',
-      merchant_column: '',
-      amount_column: '',
-      type_column: '',
-      expense_type_values: '',
-      currency: 'JPY',
-      payment_method: '',
-      sign_mode: 'positive_expense',
-    });
+    if (editingCSVId) {
+      await api.updateCSVProfile(editingCSVId, newCSV);
+      setEditingCSVId(null);
+      flash('✅ 已更新 CSV Profile');
+    } else {
+      await api.createCSVProfile(newCSV);
+      flash('✅ 已新增 CSV Profile');
+    }
+    setNewCSV(emptyCSVForm());
     await loadRulesAndChannels();
-    flash('✅ 已新增 CSV Profile');
+  };
+
+  const startEditCSVProfile = (p: CSVProfile) => {
+    setEditingCSVId(p.id);
+    setNewCSV({
+      name: p.name,
+      encoding: p.encoding || 'auto',
+      delimiter: p.delimiter || ',',
+      skip_rows: p.skip_rows || 0,
+      date_column: p.date_column || '',
+      merchant_column: p.merchant_column || '',
+      amount_column: p.amount_column || '',
+      type_column: p.type_column || '',
+      expense_type_values: p.expense_type_values || '',
+      currency: p.currency || 'JPY',
+      payment_method: p.payment_method || '',
+      sign_mode: p.sign_mode || 'positive_expense',
+    });
+  };
+
+  const cancelEditCSVProfile = () => {
+    setEditingCSVId(null);
+    setNewCSV(emptyCSVForm());
   };
 
   const deleteCSVProfile = async (id: string) => {
@@ -339,28 +419,68 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const addRule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newRule.name.trim() || !newRule.pattern.trim()) return;
-    await api.createRule({
+    const payload = {
       name: newRule.name.trim(),
       scope: newRule.scope,
       rule_type: newRule.rule_type,
       pattern: newRule.pattern.trim(),
       match_type: newRule.match_type,
       priority: Number(newRule.priority) || 50,
-      enabled: true,
       action: {
         category_id: newRule.category_id || undefined,
         payment_method: newRule.payment_method || undefined,
         reason: newRule.reason || undefined,
       },
-    });
-    setNewRule({
-      ...newRule,
-      name: '',
-      pattern: '',
-      reason: '',
-    });
+    };
+    if (editingRuleId) {
+      const current = rules.find((r) => r.id === editingRuleId);
+      await api.updateRule(editingRuleId, {
+        ...payload,
+        enabled: current?.enabled ?? true,
+      });
+      setEditingRuleId(null);
+      flash('✅ 已更新規則');
+    } else {
+      await api.createRule({
+        ...payload,
+        enabled: true,
+      });
+      flash('✅ 已新增規則');
+    }
+    setNewRule(emptyRuleForm());
     await loadRulesAndChannels();
-    flash('✅ 已新增規則');
+  };
+
+  const startEditRule = (r: Rule) => {
+    setEditingRuleId(r.id);
+    setNewRule({
+      name: r.name,
+      scope: r.scope,
+      rule_type: r.rule_type,
+      pattern: r.pattern,
+      match_type: r.match_type,
+      category_id: r.action?.category_id || '',
+      payment_method: r.action?.payment_method || '',
+      reason: r.action?.reason || '',
+      priority: r.priority || 50,
+    });
+  };
+
+  const cancelEditRule = () => {
+    setEditingRuleId(null);
+    setNewRule(emptyRuleForm());
+  };
+
+  const runRuleTest = async () => {
+    setRuleTesting(true);
+    try {
+      const res = await api.testRules(ruleTestInput);
+      setRuleTestResult(res);
+    } catch (err) {
+      flash(`❌ 測試失敗: ${(err as Error).message}`);
+    } finally {
+      setRuleTesting(false);
+    }
   };
 
   const toggleRule = async (r: Rule) => {
@@ -414,10 +534,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const addChannel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newChannel.name.trim()) return;
-    await api.createChannel({
+    const payload = {
       name: newChannel.name.trim(),
       type: newChannel.type,
-      enabled: true,
       events: newChannel.events,
       config: {
         bot_token: newChannel.bot_token.trim() || undefined,
@@ -427,17 +546,44 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         ignore_rule_skips: newChannel.ignore_rule_skips,
         interactive_bot: newChannel.type === 'telegram' ? newChannel.interactive_bot : false,
       },
-    });
-    setNewChannel({
-      ...newChannel,
-      name: '',
-      bot_token: '',
-      chat_id: '',
-      url: '',
-      secret: '',
-    });
+    };
+    if (editingChannelId) {
+      const current = channels.find((c) => c.id === editingChannelId);
+      await api.updateChannel(editingChannelId, {
+        ...payload,
+        enabled: current?.enabled ?? true,
+      });
+      setEditingChannelId(null);
+      flash('✅ 已更新通知 Channel');
+    } else {
+      await api.createChannel({
+        ...payload,
+        enabled: true,
+      });
+      flash('✅ 已新增通知 Channel');
+    }
+    setNewChannel(emptyChannelForm());
     await loadRulesAndChannels();
-    flash('✅ 已新增通知 Channel');
+  };
+
+  const startEditChannel = (ch: NotificationChannel) => {
+    setEditingChannelId(ch.id);
+    setNewChannel({
+      name: ch.name,
+      type: ch.type,
+      bot_token: ch.config?.bot_token || '',
+      chat_id: ch.config?.chat_id || '',
+      url: ch.config?.url || '',
+      secret: ch.config?.secret || '',
+      ignore_rule_skips: !!ch.config?.ignore_rule_skips,
+      interactive_bot: ch.config?.interactive_bot ?? ch.type === 'telegram',
+      events: ch.events?.length ? ch.events : ['expense.recorded'],
+    });
+  };
+
+  const cancelEditChannel = () => {
+    setEditingChannelId(null);
+    setNewChannel(emptyChannelForm());
   };
 
   const toggleChannel = async (ch: NotificationChannel) => {
@@ -539,6 +685,48 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* 1. General & Categories */}
       {tab === 'general' && (
         <div className="space-y-4">
+          {presets.length > 0 && (
+            <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-emerald-400" />
+                  <h2 className="text-sm font-semibold text-white">地區預設包 (Region Presets)</h2>
+                </div>
+                <span className="text-[11px] text-slate-400">一鍵切換貨幣、時區、常用付款方式及 CSV 格式</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {presets.map((p) => {
+                  const isCurrent =
+                    currency.toUpperCase() === p.default_currency &&
+                    timezone === p.timezone;
+                  return (
+                    <div
+                      key={p.id}
+                      className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                        isCurrent
+                          ? 'bg-emerald-500/10 border-emerald-500/40'
+                          : 'bg-slate-950/70 border-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-white">{p.name}</div>
+                        <div className="text-[11px] text-slate-400 truncate mt-0.5">{p.description}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={applyingPreset === p.id}
+                        onClick={() => applyPreset(p)}
+                        className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 text-xs font-semibold hover:bg-emerald-500/30 disabled:opacity-50"
+                      >
+                        {applyingPreset === p.id ? '套用中...' : '一鍵套用'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <form
             onSubmit={saveGeneral}
             className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
@@ -663,7 +851,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             onSubmit={addRule}
             className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
           >
-            <h2 className="text-sm font-semibold text-white">新增過濾 / 自動分類規則</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">
+                {editingRuleId ? '編輯過濾 / 自動分類規則' : '新增過濾 / 自動分類規則'}
+              </h2>
+              {editingRuleId && (
+                <button
+                  type="button"
+                  onClick={cancelEditRule}
+                  className="text-xs text-slate-400 hover:text-white"
+                >
+                  取消編輯
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
@@ -748,13 +949,102 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               )}
             </div>
 
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs"
-            >
-              新增規則
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
+              >
+                {editingRuleId ? '儲存規則修改' : '新增規則'}
+              </button>
+              {editingRuleId && (
+                <button
+                  type="button"
+                  onClick={cancelEditRule}
+                  className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs hover:bg-slate-700"
+                >
+                  取消
+                </button>
+              )}
+            </div>
           </form>
+
+          {/* Rule Tester (Dry-Run) */}
+          <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white">規則測試器 (Dry-Run)</h3>
+              <span className="text-[11px] text-slate-500">模擬通知 / Email，唔會寫入記帳資料</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+              <select
+                value={ruleTestInput.scope}
+                onChange={(e) => setRuleTestInput({ ...ruleTestInput, scope: e.target.value })}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              >
+                <option value="push">Push 來源</option>
+                <option value="email">Email 來源</option>
+                <option value="all">全部來源</option>
+              </select>
+              <input
+                type="text"
+                placeholder="App 名稱 / 寄件者 (e.g. com.paypay.android)"
+                value={ruleTestInput.app_name}
+                onChange={(e) => setRuleTestInput({ ...ruleTestInput, app_name: e.target.value })}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              />
+              <input
+                type="text"
+                placeholder="商戶名稱 (選填)"
+                value={ruleTestInput.merchant}
+                onChange={(e) => setRuleTestInput({ ...ruleTestInput, merchant: e.target.value })}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              />
+              <button
+                type="button"
+                onClick={runRuleTest}
+                disabled={ruleTesting}
+                className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500/20 border border-sky-500/30 text-sky-300 text-xs font-semibold hover:bg-sky-500/30 disabled:opacity-50"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {ruleTesting ? '測試中...' : '測試匹配'}
+              </button>
+            </div>
+            <input
+              type="text"
+              placeholder="輸入測試原文 / 通知內容 (e.g. PayPay セブンイレブンで850円支払い)"
+              value={ruleTestInput.text}
+              onChange={(e) => setRuleTestInput({ ...ruleTestInput, text: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+            />
+            {ruleTestResult && (
+              <div
+                className={`p-3 rounded-xl border text-xs space-y-1 ${
+                  !ruleTestResult.prefilter_skipped
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                }`}
+              >
+                <div className="font-semibold">
+                  結果：
+                  {!ruleTestResult.prefilter_skipped
+                    ? '✅ 放行處理 (Allowed)'
+                    : '⛔ 被過濾略過 (Skipped)'}
+                </div>
+                {ruleTestResult.skip_reason && <div>命中 / 略過原因：{ruleTestResult.skip_reason}</div>}
+                {ruleTestResult.matched_categorize && (
+                  <div>
+                    自動分類：
+                    {ruleTestResult.category_name ||
+                      categories.find((c) => c.id === ruleTestResult.category_id)?.name ||
+                      ruleTestResult.category_id ||
+                      '(未指定)'}
+                  </div>
+                )}
+                {ruleTestResult.payment_method && (
+                  <div>覆寫付款方式：{ruleTestResult.payment_method}</div>
+                )}
+              </div>
+            )}
+          </div>
 
           <div className="rounded-2xl bg-slate-900 border border-slate-800 divide-y divide-slate-800">
             {rules.map((r) => (
@@ -772,6 +1062,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <div className="text-xs text-slate-400 font-mono truncate">{r.pattern}</div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => startEditRule(r)}
+                    title="編輯規則"
+                    className="p-1.5 text-slate-400 hover:text-emerald-300"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
                   <button
                     onClick={() => toggleRule(r)}
                     className={`px-2.5 py-1 rounded-lg text-xs font-medium ${
@@ -869,11 +1166,118 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div>
             <label className="block text-xs text-slate-400 mb-1">自訂 Prompt 額外指令（Custom Instructions）</label>
             <textarea
-              rows={4}
+              rows={3}
               value={llm.custom_instructions}
               onChange={(e) => setLLM({ ...llm, custom_instructions: e.target.value })}
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
             />
+          </div>
+
+          {/* All editable system prompts */}
+          <div className="pt-3 border-t border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-white">系統 Prompt 設定（可於 UI 直接編輯）</h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  記帳擷取 Prompt 支援佔位符：
+                  <code className="text-emerald-300">{'{{default_currency}}'}</code>、
+                  <code className="text-emerald-300">{'{{timezone}}'}</code>、
+                  <code className="text-emerald-300">{'{{categories}}'}</code>、
+                  <code className="text-emerald-300">{'{{payment_methods}}'}</code>、
+                  <code className="text-emerald-300">{'{{custom_instructions}}'}</code>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={resetLLMPrompts}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-xs hover:bg-slate-700"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                重設為預設 Prompt
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                1. 記帳擷取 System Prompt（Push / Email / 快捷輸入共用）
+              </label>
+              <textarea
+                rows={8}
+                value={llm.extraction_system_prompt || ''}
+                onChange={(e) => setLLM({ ...llm, extraction_system_prompt: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                2. AI 消費報告點評 System Prompt（日報 / 週報 / 月報共用）
+              </label>
+              <textarea
+                rows={4}
+                value={llm.report_system_prompt || ''}
+                onChange={(e) => setLLM({ ...llm, report_system_prompt: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                3. CSV 批次自動分類 System Prompt（CSV 預覽時分類未知商戶）
+              </label>
+              <textarea
+                rows={4}
+                value={llm.csv_categorize_system_prompt || ''}
+                onChange={(e) =>
+                  setLLM({ ...llm, csv_categorize_system_prompt: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
+              />
+            </div>
+          </div>
+
+          {/* LLM Connection Tester */}
+          <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+            <div className="text-xs font-semibold text-slate-300">測試目前畫面設定（無需先儲存）</div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={llmTestSample}
+                onChange={(e) => setLlmTestSample(e.target.value)}
+                placeholder="輸入測試消費句子..."
+                className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white"
+              />
+              <button
+                type="button"
+                onClick={testLLMConnection}
+                disabled={llmTesting}
+                className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500/20 border border-sky-500/30 text-sky-300 text-xs font-semibold hover:bg-sky-500/30 disabled:opacity-50"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {llmTesting ? '測試 LLM 中...' : '測試 LLM 連線'}
+              </button>
+            </div>
+            {llmTestResult && (
+              <div
+                className={`p-3 rounded-xl border text-xs space-y-1 ${
+                  llmTestResult.ok
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                    : 'bg-red-500/10 border-red-500/30 text-red-200'
+                }`}
+              >
+                <div className="font-semibold">
+                  {llmTestResult.ok
+                    ? `✅ LLM 回應成功（耗時 ${llmTestResult.latency_ms} ms）`
+                    : `❌ LLM 連線或解析失敗（耗時 ${llmTestResult.latency_ms} ms）`}
+                </div>
+                {llmTestResult.error && <div className="break-all">{llmTestResult.error}</div>}
+                {llmTestResult.extracted !== undefined && (
+                  <pre className="mt-1 p-2 rounded bg-slate-950/80 text-[11px] overflow-x-auto text-slate-200">
+                    {JSON.stringify(llmTestResult.extracted, null, 2)}
+                  </pre>
+                )}
+              </div>
+            )}
           </div>
 
           <button
@@ -1053,7 +1457,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             onSubmit={addCSVProfile}
             className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
           >
-            <h2 className="text-sm font-semibold text-white">新增自訂 CSV 格式 (Profile)</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">
+                {editingCSVId ? '編輯 CSV Profile' : '新增自訂 CSV 格式 (Profile)'}
+              </h2>
+              {editingCSVId && (
+                <button
+                  type="button"
+                  onClick={cancelEditCSVProfile}
+                  className="text-xs text-slate-400 hover:text-white"
+                >
+                  取消編輯
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
@@ -1138,12 +1555,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
             </div>
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs"
-            >
-              新增 CSV Profile
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
+              >
+                {editingCSVId ? '儲存 Profile 修改' : '新增 CSV Profile'}
+              </button>
+              {editingCSVId && (
+                <button
+                  type="button"
+                  onClick={cancelEditCSVProfile}
+                  className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs hover:bg-slate-700"
+                >
+                  取消
+                </button>
+              )}
+            </div>
           </form>
 
           <div className="rounded-2xl bg-slate-900 border border-slate-800 divide-y divide-slate-800">
@@ -1156,12 +1584,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     {p.encoding} · {p.payment_method || p.currency}
                   </div>
                 </div>
-                <button
-                  onClick={() => deleteCSVProfile(p.id)}
-                  className="p-1.5 text-slate-500 hover:text-red-400"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => startEditCSVProfile(p)}
+                    title="編輯 Profile"
+                    className="p-1.5 text-slate-400 hover:text-emerald-300"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => deleteCSVProfile(p.id)}
+                    className="p-1.5 text-slate-500 hover:text-red-400"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1392,7 +1829,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             onSubmit={addChannel}
             className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
           >
-            <h2 className="text-sm font-semibold text-white">新增通知 Channel (Telegram / Webhook)</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">
+                {editingChannelId ? '編輯通知 Channel' : '新增通知 Channel (Telegram / Webhook)'}
+              </h2>
+              {editingChannelId && (
+                <button
+                  type="button"
+                  onClick={cancelEditChannel}
+                  className="text-xs text-slate-400 hover:text-white"
+                >
+                  取消編輯
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
@@ -1497,12 +1947,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
             )}
 
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs"
-            >
-              新增通知 Channel
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
+              >
+                {editingChannelId ? '儲存 Channel 修改' : '新增通知 Channel'}
+              </button>
+              {editingChannelId && (
+                <button
+                  type="button"
+                  onClick={cancelEditChannel}
+                  className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs hover:bg-slate-700"
+                >
+                  取消
+                </button>
+              )}
+            </div>
           </form>
 
           <div className="space-y-2.5">
@@ -1525,6 +1986,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => startEditChannel(ch)}
+                    title="編輯 Channel"
+                    className="p-1.5 text-slate-400 hover:text-emerald-300"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
                   <button
                     onClick={() => testChannel(ch.id)}
                     className="px-2.5 py-1 rounded-lg bg-sky-500/20 text-sky-300 text-xs font-medium"

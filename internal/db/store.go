@@ -94,6 +94,7 @@ type TransactionFilter struct {
 	Month      string // YYYY-MM
 	CategoryID string
 	Source     string
+	TxType     string
 	Query      string
 	Limit      int
 	Offset     int
@@ -119,6 +120,10 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 		where = append(where, "t.source = ?")
 		args = append(args, f.Source)
 	}
+	if f.TxType != "" {
+		where = append(where, "COALESCE(t.tx_type, 'expense') = ?")
+		args = append(args, domain.NormalizeTxType(f.TxType))
+	}
 	if f.Query != "" {
 		q := "%" + strings.ToLower(strings.TrimSpace(f.Query)) + "%"
 		where = append(where, "(LOWER(t.merchant) LIKE ? OR LOWER(t.note) LIKE ? OR LOWER(t.payment_method) LIKE ?)")
@@ -131,7 +136,7 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 	}
 
 	query := fmt.Sprintf(`
-		SELECT t.id, t.amount, t.currency, t.merchant, t.category_id,
+		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
 		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, t.note,
 		       t.created_at, t.updated_at
@@ -153,7 +158,7 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 		var t domain.Transaction
 		var recInt int
 		if err := rows.Scan(
-			&t.ID, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
+			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
 			&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
 			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &t.Note,
 			&t.CreatedAt, &t.UpdatedAt,
@@ -169,7 +174,7 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 // ListTransactionsInRange returns all transactions with occurred_at in [start, end).
 func (s *Store) ListTransactionsInRange(ctx context.Context, start, end time.Time) ([]domain.Transaction, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT t.id, t.amount, t.currency, t.merchant, t.category_id,
+		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
 		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, t.note,
 		       t.created_at, t.updated_at
@@ -189,7 +194,7 @@ func (s *Store) ListTransactionsInRange(ctx context.Context, start, end time.Tim
 		var t domain.Transaction
 		var recInt int
 		if err := rows.Scan(
-			&t.ID, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
+			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
 			&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
 			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &t.Note,
 			&t.CreatedAt, &t.UpdatedAt,
@@ -206,7 +211,7 @@ func (s *Store) GetTransaction(ctx context.Context, id string) (*domain.Transact
 	var t domain.Transaction
 	var recInt int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT t.id, t.amount, t.currency, t.merchant, t.category_id,
+		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
 		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, t.note,
 		       t.created_at, t.updated_at
@@ -214,7 +219,7 @@ func (s *Store) GetTransaction(ctx context.Context, id string) (*domain.Transact
 		LEFT JOIN categories c ON t.category_id = c.id
 		WHERE t.id = ?`, id,
 	).Scan(
-		&t.ID, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
+		&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
 		&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
 		&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &t.Note,
 		&t.CreatedAt, &t.UpdatedAt,
@@ -234,6 +239,7 @@ func (s *Store) CreateTransaction(ctx context.Context, t *domain.Transaction) er
 	if t.ID == "" {
 		t.ID = "tx_" + uuid.NewString()[:12]
 	}
+	t.TxType = domain.NormalizeTxType(t.TxType)
 	if t.Currency == "" {
 		t.Currency = "JPY"
 	}
@@ -255,9 +261,9 @@ func (s *Store) CreateTransaction(ctx context.Context, t *domain.Transaction) er
 	}
 
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO transactions (id, amount, currency, merchant, category_id, payment_method, occurred_at, source, is_reconciled, note, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Amount, strings.ToUpper(t.Currency), t.Merchant, t.CategoryID, t.PaymentMethod,
+		`INSERT INTO transactions (id, tx_type, amount, currency, merchant, category_id, payment_method, occurred_at, source, is_reconciled, note, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.TxType, t.Amount, strings.ToUpper(t.Currency), t.Merchant, t.CategoryID, t.PaymentMethod,
 		t.OccurredAt, t.Source, recInt, t.Note, t.CreatedAt, t.UpdatedAt,
 	)
 	if err != nil {
@@ -272,16 +278,17 @@ func (s *Store) CreateTransaction(ctx context.Context, t *domain.Transaction) er
 
 func (s *Store) UpdateTransaction(ctx context.Context, t *domain.Transaction) error {
 	t.UpdatedAt = time.Now().UTC()
+	t.TxType = domain.NormalizeTxType(t.TxType)
 	recInt := 0
 	if t.IsReconciled {
 		recInt = 1
 	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE transactions
-		 SET amount = ?, currency = ?, merchant = ?, category_id = ?, payment_method = ?,
+		 SET tx_type = ?, amount = ?, currency = ?, merchant = ?, category_id = ?, payment_method = ?,
 		     occurred_at = ?, is_reconciled = ?, note = ?, updated_at = ?
 		 WHERE id = ?`,
-		t.Amount, strings.ToUpper(t.Currency), t.Merchant, t.CategoryID, t.PaymentMethod,
+		t.TxType, t.Amount, strings.ToUpper(t.Currency), t.Merchant, t.CategoryID, t.PaymentMethod,
 		t.OccurredAt.UTC(), recInt, t.Note, t.UpdatedAt, t.ID,
 	)
 	if err != nil {
@@ -330,7 +337,7 @@ func (s *Store) FindTransactionsInWindow(ctx context.Context, amount float64, cu
 	end := centerTime.UTC().Add(window)
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT t.id, t.amount, t.currency, t.merchant, t.category_id,
+		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
 		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, t.note, t.created_at, t.updated_at
 		FROM transactions t
@@ -349,7 +356,7 @@ func (s *Store) FindTransactionsInWindow(ctx context.Context, amount float64, cu
 		var t domain.Transaction
 		var recInt int
 		if err := rows.Scan(
-			&t.ID, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
+			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
 			&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
 			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &t.Note, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
@@ -981,11 +988,26 @@ func (s *Store) GetDashboard(ctx context.Context, month string) (*domain.Dashboa
 	dailyTotals := make(map[string]*domain.DailySpend)
 
 	for i, t := range txs {
-		summary.TotalAmount += t.Amount
 		summary.TransactionCount++
 		if i < 8 {
 			summary.RecentTransactions = append(summary.RecentTransactions, t)
 		}
+
+		txType := domain.NormalizeTxType(t.TxType)
+		switch txType {
+		case domain.TxTypeIncome:
+			summary.TotalIncome += t.Amount
+			continue
+		case domain.TxTypeTransfer:
+			continue
+		}
+
+		delta := t.Amount
+		if txType == domain.TxTypeRefund {
+			summary.TotalRefund += t.Amount
+			delta = -t.Amount
+		}
+		summary.TotalAmount += delta
 
 		cid := t.CategoryID
 		if cid == "" {
@@ -1008,7 +1030,7 @@ func (s *Store) GetDashboard(ctx context.Context, month string) (*domain.Dashboa
 			}
 			catTotals[cid] = cs
 		}
-		cs.TotalAmount += t.Amount
+		cs.TotalAmount += delta
 		cs.Count++
 
 		dayKey := t.OccurredAt.In(loc).Format("2006-01-02")
@@ -1017,9 +1039,10 @@ func (s *Store) GetDashboard(ctx context.Context, month string) (*domain.Dashboa
 			ds = &domain.DailySpend{Date: dayKey}
 			dailyTotals[dayKey] = ds
 		}
-		ds.TotalAmount += t.Amount
+		ds.TotalAmount += delta
 		ds.Count++
 	}
+	summary.NetAmount = summary.TotalIncome - summary.TotalAmount
 
 	for _, cs := range catTotals {
 		summary.CategoryBreakdown = append(summary.CategoryBreakdown, *cs)

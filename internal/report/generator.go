@@ -3,7 +3,6 @@ package report
 import (
 	"context"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -26,6 +25,8 @@ type ReportData struct {
 	End              time.Time              `json:"end"`
 	Currency         string                 `json:"currency"`
 	TotalAmount      float64                `json:"total_amount"`
+	TotalIncome      float64                `json:"total_income"`
+	TotalRefund      float64                `json:"total_refund"`
 	PrevTotalAmount  float64                `json:"prev_total_amount"`
 	DeltaPercent     float64                `json:"delta_percent"`
 	TransactionCount int                    `json:"transaction_count"`
@@ -80,16 +81,35 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 		return nil, err
 	}
 
-	var total, prevTotal float64
+	var total, totalIncome, totalRefund, prevTotal float64
 	for _, t := range prevTxs {
-		prevTotal += t.Amount
+		switch domain.NormalizeTxType(t.TxType) {
+		case domain.TxTypeExpense:
+			prevTotal += t.Amount
+		case domain.TxTypeRefund:
+			prevTotal -= t.Amount
+		}
 	}
 
 	catTotals := make(map[string]*domain.CategorySpend)
 	merchantTotals := make(map[string]*MerchantSpend)
 
 	for _, t := range txs {
-		total += t.Amount
+		txType := domain.NormalizeTxType(t.TxType)
+		switch txType {
+		case domain.TxTypeIncome:
+			totalIncome += t.Amount
+			continue
+		case domain.TxTypeTransfer:
+			continue
+		}
+
+		delta := t.Amount
+		if txType == domain.TxTypeRefund {
+			totalRefund += t.Amount
+			delta = -t.Amount
+		}
+		total += delta
 
 		cid := t.CategoryID
 		if cid == "" {
@@ -111,20 +131,22 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 			}
 			catTotals[cid] = cs
 		}
-		cs.TotalAmount += t.Amount
+		cs.TotalAmount += delta
 		cs.Count++
 
-		mName := strings.TrimSpace(t.Merchant)
-		if mName == "" {
-			mName = "未命名商戶"
+		if txType == domain.TxTypeExpense {
+			mName := strings.TrimSpace(t.Merchant)
+			if mName == "" {
+				mName = "未命名商戶"
+			}
+			ms, ok := merchantTotals[mName]
+			if !ok {
+				ms = &MerchantSpend{Merchant: mName}
+				merchantTotals[mName] = ms
+			}
+			ms.TotalAmount += t.Amount
+			ms.Count++
 		}
-		ms, ok := merchantTotals[mName]
-		if !ok {
-			ms = &MerchantSpend{Merchant: mName}
-			merchantTotals[mName] = ms
-		}
-		ms.TotalAmount += t.Amount
-		ms.Count++
 	}
 
 	topCats := make([]domain.CategorySpend, 0, len(catTotals))
@@ -158,6 +180,8 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 		End:              end,
 		Currency:         currency,
 		TotalAmount:      total,
+		TotalIncome:      totalIncome,
+		TotalRefund:      totalRefund,
 		PrevTotalAmount:  prevTotal,
 		DeltaPercent:     deltaPct,
 		TransactionCount: len(txs),
@@ -166,9 +190,9 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 	}
 
 	if useAI && len(txs) > 0 && llmFactory != nil {
-		llmCfg := applyLLMEnv(settings.LLM)
+		llmCfg := llm.ApplyEnvFallback(settings.LLM)
 		if provider, err := llmFactory(llmCfg); err == nil {
-			if summary, err := buildAICommentary(ctx, provider, data); err == nil {
+			if summary, err := buildAICommentary(ctx, provider, data, llmCfg.ReportSystemPrompt); err == nil {
 				data.AISummary = strings.TrimSpace(summary)
 			}
 		}
@@ -222,6 +246,12 @@ func formatReportText(titlePrefix string, d *ReportData) (string, string) {
 	var b strings.Builder
 
 	b.WriteString(fmt.Sprintf("💰 總支出：%.0f %s (%d 筆)", d.TotalAmount, d.Currency, d.TransactionCount))
+	if d.TotalIncome > 0 {
+		b.WriteString(fmt.Sprintf("\n💵 總收入：%.0f %s（淨結餘 %+.0f %s）", d.TotalIncome, d.Currency, d.TotalIncome-d.TotalAmount, d.Currency))
+	}
+	if d.TotalRefund > 0 {
+		b.WriteString(fmt.Sprintf("\n↩️ 退款抵銷：%.0f %s", d.TotalRefund, d.Currency))
+	}
 	if d.PrevTotalAmount > 0 {
 		arrow := "📈"
 		if d.DeltaPercent < 0 {
@@ -260,7 +290,7 @@ func formatReportText(titlePrefix string, d *ReportData) (string, string) {
 	return title, b.String()
 }
 
-func buildAICommentary(ctx context.Context, provider llm.Provider, d *ReportData) (string, error) {
+func buildAICommentary(ctx context.Context, provider llm.Provider, d *ReportData, promptOverride string) (string, error) {
 	var stats strings.Builder
 	stats.WriteString(fmt.Sprintf("Period: %s (%s)\nTotal: %.0f %s (%d transactions)\nPrevious Period Total: %.0f %s (%.1f%%)\nCategories:\n",
 		d.Period, d.Label, d.TotalAmount, d.Currency, d.TransactionCount, d.PrevTotalAmount, d.Currency, d.DeltaPercent))
@@ -272,27 +302,9 @@ func buildAICommentary(ctx context.Context, provider llm.Provider, d *ReportData
 		stats.WriteString(fmt.Sprintf("- %s: %.0f (%d times)\n", m.Merchant, m.TotalAmount, m.Count))
 	}
 
-	sys := "你係一位簡潔貼地嘅個人理財助手，用繁體中文/廣東話寫 2 至 3 點消費總結同實用建議（總字數 120 字以內，唔好用 markdown 標題）。"
+	sys := strings.TrimSpace(promptOverride)
+	if sys == "" {
+		sys = llm.DefaultReportSystemPrompt
+	}
 	return provider.CompleteText(ctx, sys, stats.String())
-}
-
-func applyLLMEnv(cfg domain.LLMSettings) domain.LLMSettings {
-	if cfg.APIKey != "" {
-		return cfg
-	}
-	switch strings.ToLower(cfg.Provider) {
-	case "gemini", "":
-		if v := os.Getenv("GEMINI_API_KEY"); v != "" {
-			cfg.APIKey = v
-		}
-	case "openai":
-		if v := os.Getenv("OPENAI_API_KEY"); v != "" {
-			cfg.APIKey = v
-		}
-	case "anthropic":
-		if v := os.Getenv("ANTHROPIC_API_KEY"); v != "" {
-			cfg.APIKey = v
-		}
-	}
-	return cfg
 }

@@ -1,6 +1,31 @@
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+)
+
+// Transaction type values.
+const (
+	TxTypeExpense  = "expense"
+	TxTypeIncome   = "income"
+	TxTypeRefund   = "refund"
+	TxTypeTransfer = "transfer"
+)
+
+// NormalizeTxType returns a canonical transaction type, defaulting to "expense".
+func NormalizeTxType(t string) string {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case TxTypeIncome:
+		return TxTypeIncome
+	case TxTypeRefund:
+		return TxTypeRefund
+	case TxTypeTransfer:
+		return TxTypeTransfer
+	default:
+		return TxTypeExpense
+	}
+}
 
 // Category represents an expense category.
 type Category struct {
@@ -13,9 +38,10 @@ type Category struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
-// Transaction represents a recorded expense.
+// Transaction represents a recorded financial movement (expense, income, refund, or transfer).
 type Transaction struct {
 	ID            string    `json:"id"`
+	TxType        string    `json:"tx_type"`
 	Amount        float64   `json:"amount"`
 	Currency      string    `json:"currency"`
 	Merchant      string    `json:"merchant"`
@@ -113,14 +139,17 @@ type GeneralSettings struct {
 	PaymentMethods  []string `json:"payment_methods"`
 }
 
-// LLMSettings configures the active LLM provider and extraction prompt.
+// LLMSettings configures the active LLM provider and extraction/report/CSV prompts.
 type LLMSettings struct {
-	Provider            string  `json:"provider"` // gemini, openai, anthropic, openai_compatible
-	Model               string  `json:"model"`
-	APIKey              string  `json:"api_key"`
-	BaseURL             string  `json:"base_url"`
-	ConfidenceThreshold float64 `json:"confidence_threshold"`
-	CustomInstructions  string  `json:"custom_instructions"`
+	Provider                  string  `json:"provider"` // gemini, openai, anthropic, openai_compatible
+	Model                     string  `json:"model"`
+	APIKey                    string  `json:"api_key"`
+	BaseURL                   string  `json:"base_url"`
+	ConfidenceThreshold       float64 `json:"confidence_threshold"`
+	CustomInstructions        string  `json:"custom_instructions"`
+	ExtractionSystemPrompt    string  `json:"extraction_system_prompt"`
+	ReportSystemPrompt        string  `json:"report_system_prompt"`
+	CSVCategorizeSystemPrompt string  `json:"csv_categorize_system_prompt"`
 }
 
 // DedupSettings configures duplicate detection windows.
@@ -220,6 +249,9 @@ type DashboardSummary struct {
 	Month              string          `json:"month"`
 	Currency           string          `json:"currency"`
 	TotalAmount        float64         `json:"total_amount"`
+	TotalIncome        float64         `json:"total_income"`
+	TotalRefund        float64         `json:"total_refund"`
+	NetAmount          float64         `json:"net_amount"`
 	TransactionCount   int             `json:"transaction_count"`
 	NeedsReviewCount   int             `json:"needs_review_count"`
 	SkippedCount       int             `json:"skipped_count"`

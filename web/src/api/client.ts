@@ -66,16 +66,18 @@ export const api = {
   getDashboard: (month?: string) =>
     request<DashboardSummary>(`/dashboard${month ? `?month=${encodeURIComponent(month)}` : ''}`),
 
-  listTransactions: (params: { month?: string; category_id?: string; source?: string; q?: string } = {}) => {
+  listTransactions: (params: { month?: string; category_id?: string; source?: string; tx_type?: string; q?: string } = {}) => {
     const qs = new URLSearchParams();
     if (params.month) qs.set('month', params.month);
     if (params.category_id) qs.set('category_id', params.category_id);
     if (params.source) qs.set('source', params.source);
+    if (params.tx_type) qs.set('tx_type', params.tx_type);
     if (params.q) qs.set('q', params.q);
     const query = qs.toString();
     return request<Transaction[]>(`/transactions${query ? `?${query}` : ''}`);
   },
   createTransaction: (data: {
+    tx_type?: string;
     amount: number;
     currency: string;
     merchant: string;
@@ -87,6 +89,7 @@ export const api = {
   updateTransaction: (
     id: string,
     data: {
+      tx_type?: string;
       amount: number;
       currency: string;
       merchant: string;
@@ -109,6 +112,7 @@ export const api = {
   forceRecordEvent: (
     id: string,
     data: {
+      tx_type?: string;
       amount: number;
       currency: string;
       merchant: string;
@@ -143,9 +147,10 @@ export const api = {
     request<CSVProfile>(`/csv/profiles/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteCSVProfile: (id: string) => request<{ deleted: boolean }>(`/csv/profiles/${id}`, { method: 'DELETE' }),
 
-  previewCSVFile: async (profileId: string, file: File): Promise<CSVPreviewResponse> => {
+  previewCSVFile: async (profileId: string, file: File, useAI = true): Promise<CSVPreviewResponse> => {
     const fd = new FormData();
     fd.append('profile_id', profileId);
+    fd.append('use_ai', useAI ? 'true' : 'false');
     fd.append('file', file);
     const headers = new Headers();
     const pw = getSavedPassword();
@@ -157,10 +162,10 @@ export const api = {
     }
     return res.json();
   },
-  previewCSVText: (profileId: string, csvText: string) =>
+  previewCSVText: (profileId: string, csvText: string, useAI = true) =>
     request<CSVPreviewResponse>('/csv/preview', {
       method: 'POST',
-      body: JSON.stringify({ profile_id: profileId, csv_text: csvText }),
+      body: JSON.stringify({ profile_id: profileId, csv_text: csvText, use_ai: useAI }),
     }),
   commitCSV: (payload: {
     profile_id: string;
@@ -182,15 +187,52 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  exportTransactionsCSVUrl: (params: { month?: string; category_id?: string; source?: string; q?: string } = {}) => {
+  downloadTransactionsCSV: async (params: { month?: string; category_id?: string; source?: string; tx_type?: string; q?: string } = {}) => {
     const qs = new URLSearchParams();
     if (params.month) qs.set('month', params.month);
     if (params.category_id) qs.set('category_id', params.category_id);
     if (params.source) qs.set('source', params.source);
+    if (params.tx_type) qs.set('tx_type', params.tx_type);
     if (params.q) qs.set('q', params.q);
     const q = qs.toString();
-    return `/api/v1/transactions/export${q ? `?${q}` : ''}`;
+    const headers = new Headers();
+    const pw = getSavedPassword();
+    if (pw) headers.set('X-App-Password', pw);
+    const res = await fetch(`/api/v1/transactions/export${q ? `?${q}` : ''}`, { headers });
+    if (!res.ok) {
+      throw new Error(`匯出失敗 (HTTP ${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `moneyeasy-transactions-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   },
+
+  testRules: (payload: { scope: string; app_name: string; merchant: string; text: string }) =>
+    request<{
+      prefilter_skipped: boolean;
+      skip_reason: string;
+      matched_categorize: boolean;
+      category_id: string;
+      category_name: string;
+      payment_method: string;
+    }>('/rules/test', { method: 'POST', body: JSON.stringify(payload) }),
+
+  testLLM: (cfg: LLMSettings, sampleText?: string) =>
+    request<{ ok: boolean; provider: string; latency_ms: number; result: unknown }>('/settings/llm/test', {
+      method: 'POST',
+      body: JSON.stringify({ ...cfg, sample_text: sampleText }),
+    }),
+
+  getLLMDefaults: () =>
+    request<{
+      extraction_system_prompt: string;
+      report_system_prompt: string;
+      csv_categorize_system_prompt: string;
+    }>('/settings/llm/defaults'),
 
   listCategories: () => request<Category[]>('/categories'),
   createCategory: (data: Partial<Category>) =>
@@ -239,4 +281,10 @@ export const api = {
   exportConfig: () => request<unknown>('/config/export'),
   importConfig: (data: unknown) =>
     request<{ imported: boolean }>('/config/import', { method: 'POST', body: JSON.stringify(data) }),
+  listRegionPresets: () => request<import('../types').RegionPreset[]>('/presets/regions'),
+  applyRegionPreset: (preset_id: string, include_csv_profiles = true) =>
+    request<AllSettings>('/presets/regions/apply', {
+      method: 'POST',
+      body: JSON.stringify({ preset_id, include_csv_profiles }),
+    }),
 };

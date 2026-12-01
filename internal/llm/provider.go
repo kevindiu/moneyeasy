@@ -4,30 +4,65 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/kevindiu/moneyeasy/internal/domain"
 )
 
+const DefaultExtractionSystemPrompt = `You are an expense extraction assistant for a personal finance app.
+Analyze the incoming notification/email text and determine whether it represents an actual financial transaction (expense, refund, income, or transfer).
+Promotions, coupons, OTPs, login alerts, balance top-ups/recharges (unless explicitly configured otherwise), or marketing messages are NOT transactions (is_expense=false).
+
+Default currency: {{default_currency}}
+User timezone: {{timezone}}
+Allowed categories (pick the best match): [{{categories}}]
+Known payment methods: [{{payment_methods}}]
+
+User custom instructions:
+{{custom_instructions}}
+
+Return ONLY a valid JSON object matching this exact schema:
+{
+  "is_expense": boolean (true if this is a recordable expense, refund, income, or transfer),
+  "tx_type": string ("expense", "income", "refund", or "transfer"; default "expense"),
+  "confidence": number (0.0 to 1.0),
+  "amount": number (positive numeric amount, 0 if not recordable),
+  "currency": string (3-letter ISO code like "JPY", "HKD", "USD", "TWD"),
+  "merchant": string (store, payer, or payee name, empty if unknown),
+  "occurred_at": string (ISO-8601 / RFC3339 timestamp with timezone if known, otherwise empty string),
+  "payment_method": string (best match from known payment methods or app name),
+  "category_suggestion": string (one of the allowed categories),
+  "reason": string (brief explanation why it is or is not recordable)
+}`
+
+const DefaultReportSystemPrompt = `你係一位簡潔貼地嘅個人理財助手，用繁體中文/廣東話寫 2 至 3 點消費總結同實用建議（總字數 120 字以內，唔好用 markdown 標題）。`
+
+const DefaultCSVCategorizeSystemPrompt = `You are a personal finance assistant. Classify each merchant name into one of the allowed categories: [{{categories}}].
+Return ONLY a valid JSON object mapping each exact merchant string to the best category name from the allowed list, e.g.:
+{"Starbucks": "飲食", "JR東日本": "交通"}`
+
 // ExtractRequest provides all context required for the LLM to classify and extract an expense.
 type ExtractRequest struct {
-	Source             string
-	AppName            string
-	Title              string
-	Body               string
-	RawText            string
-	ReceivedAt         time.Time
-	DefaultCurrency    string
-	Timezone           string
-	Categories         []string
-	PaymentMethods     []string
-	CustomInstructions string
+	Source               string
+	AppName              string
+	Title                string
+	Body                 string
+	RawText              string
+	ReceivedAt           time.Time
+	DefaultCurrency      string
+	Timezone             string
+	Categories           []string
+	PaymentMethods       []string
+	CustomInstructions   string
+	SystemPromptOverride string
 }
 
 // ExtractResult is the structured JSON output expected from any LLM provider.
 type ExtractResult struct {
 	IsExpense          bool    `json:"is_expense"`
+	TxType             string  `json:"tx_type"`
 	Confidence         float64 `json:"confidence"`
 	Amount             float64 `json:"amount"`
 	Currency           string  `json:"currency"`
@@ -85,7 +120,29 @@ func NewProvider(cfg domain.LLMSettings) (Provider, error) {
 	}
 }
 
-// BuildSystemPrompt constructs a clear extraction instruction with user-configured categories & rules.
+// ApplyEnvFallback fills empty APIKey from provider-specific environment variables.
+func ApplyEnvFallback(cfg domain.LLMSettings) domain.LLMSettings {
+	if cfg.APIKey != "" {
+		return cfg
+	}
+	switch strings.ToLower(cfg.Provider) {
+	case "gemini", "":
+		if v := os.Getenv("GEMINI_API_KEY"); v != "" {
+			cfg.APIKey = v
+		}
+	case "openai":
+		if v := os.Getenv("OPENAI_API_KEY"); v != "" {
+			cfg.APIKey = v
+		}
+	case "anthropic":
+		if v := os.Getenv("ANTHROPIC_API_KEY"); v != "" {
+			cfg.APIKey = v
+		}
+	}
+	return cfg
+}
+
+// BuildSystemPrompt constructs a clear extraction instruction using user-editable prompt templates.
 func BuildSystemPrompt(req ExtractRequest) string {
 	cats := strings.Join(req.Categories, ", ")
 	if cats == "" {
@@ -103,34 +160,46 @@ func BuildSystemPrompt(req ExtractRequest) string {
 	if tz == "" {
 		tz = "Asia/Tokyo"
 	}
-
-	var b strings.Builder
-	b.WriteString("You are an expense extraction assistant for a personal finance app.\n")
-	b.WriteString("Analyze the incoming notification/email text and determine whether it represents an actual financial expense/payment.\n")
-	b.WriteString("Promotions, coupons, OTPs, login alerts, balance top-ups/recharges (unless explicitly configured otherwise), or marketing messages are NOT expenses (is_expense=false).\n\n")
-	b.WriteString(fmt.Sprintf("Default currency: %s\n", currency))
-	b.WriteString(fmt.Sprintf("User timezone: %s\n", tz))
-	b.WriteString(fmt.Sprintf("Allowed categories (pick the best match): [%s]\n", cats))
-	b.WriteString(fmt.Sprintf("Known payment methods: [%s]\n", methods))
-	if strings.TrimSpace(req.CustomInstructions) != "" {
-		b.WriteString("\nUser custom instructions:\n")
-		b.WriteString(req.CustomInstructions)
-		b.WriteString("\n")
+	custom := strings.TrimSpace(req.CustomInstructions)
+	if custom == "" {
+		custom = "None"
 	}
-	b.WriteString(`
-Return ONLY a valid JSON object matching this exact schema:
-{
-  "is_expense": boolean,
-  "confidence": number (0.0 to 1.0),
-  "amount": number (positive numeric amount, 0 if not expense),
-  "currency": string (3-letter ISO code like "JPY", "HKD", "USD"),
-  "merchant": string (store or payee name, empty if unknown),
-  "occurred_at": string (ISO-8601 / RFC3339 timestamp with timezone if known, otherwise empty string),
-  "payment_method": string (best match from known payment methods or app name),
-  "category_suggestion": string (one of the allowed categories),
-  "reason": string (brief explanation why it is or is not an expense)
-}`)
-	return b.String()
+
+	tmpl := strings.TrimSpace(req.SystemPromptOverride)
+	if tmpl == "" {
+		tmpl = DefaultExtractionSystemPrompt
+	}
+
+	repl := strings.NewReplacer(
+		"{{default_currency}}", currency,
+		"{{timezone}}", tz,
+		"{{categories}}", cats,
+		"{{payment_methods}}", methods,
+		"{{custom_instructions}}", custom,
+	)
+	out := repl.Replace(tmpl)
+
+	// If user wrote a fully custom prompt without placeholders, still append context & custom instructions.
+	if req.SystemPromptOverride != "" && !strings.Contains(req.SystemPromptOverride, "{{categories}}") {
+		out += fmt.Sprintf("\n\nDefault currency: %s\nUser timezone: %s\nAllowed categories: [%s]\nKnown payment methods: [%s]", currency, tz, cats, methods)
+		if strings.TrimSpace(req.CustomInstructions) != "" && !strings.Contains(req.SystemPromptOverride, "{{custom_instructions}}") {
+			out += "\nUser custom instructions:\n" + req.CustomInstructions
+		}
+	}
+	return out
+}
+
+// BuildCSVCategorizePrompt substitutes categories into the CSV categorization system prompt.
+func BuildCSVCategorizePrompt(tmpl string, categories []string) string {
+	cats := strings.Join(categories, ", ")
+	if strings.TrimSpace(tmpl) == "" {
+		tmpl = DefaultCSVCategorizeSystemPrompt
+	}
+	out := strings.ReplaceAll(tmpl, "{{categories}}", cats)
+	if !strings.Contains(tmpl, "{{categories}}") && cats != "" {
+		out += "\nAllowed categories: [" + cats + "]"
+	}
+	return out
 }
 
 // BuildUserPrompt formats the incoming event payload for the LLM.

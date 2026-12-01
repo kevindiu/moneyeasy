@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -100,6 +101,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 // --- Transactions ---
 
 type transactionReq struct {
+	TxType        string  `json:"tx_type"`
 	Amount        float64 `json:"amount"`
 	Currency      string  `json:"currency"`
 	Merchant      string  `json:"merchant"`
@@ -125,6 +127,7 @@ func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) 
 		Month:      strings.TrimSpace(r.URL.Query().Get("month")),
 		CategoryID: strings.TrimSpace(r.URL.Query().Get("category_id")),
 		Source:     strings.TrimSpace(r.URL.Query().Get("source")),
+		TxType:     strings.TrimSpace(r.URL.Query().Get("tx_type")),
 		Query:      strings.TrimSpace(r.URL.Query().Get("q")),
 		Limit:      parseIntQuery(r, "limit", 200),
 		Offset:     parseIntQuery(r, "offset", 0),
@@ -160,6 +163,7 @@ func (s *Server) handleCreateTransaction(w http.ResponseWriter, r *http.Request)
 	}
 
 	tx := &domain.Transaction{
+		TxType:        domain.NormalizeTxType(req.TxType),
 		Amount:        req.Amount,
 		Currency:      currency,
 		Merchant:      strings.TrimSpace(req.Merchant),
@@ -196,6 +200,9 @@ func (s *Server) handleUpdateTransaction(w http.ResponseWriter, r *http.Request)
 	var general domain.GeneralSettings
 	_ = s.store.GetSetting(r.Context(), "general", &general)
 
+	if strings.TrimSpace(req.TxType) != "" {
+		existing.TxType = domain.NormalizeTxType(req.TxType)
+	}
 	existing.Amount = req.Amount
 	if strings.TrimSpace(req.Currency) != "" {
 		existing.Currency = strings.TrimSpace(req.Currency)
@@ -759,6 +766,7 @@ func (s *Server) handleCSVPreview(w http.ResponseWriter, r *http.Request) {
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	var profileID string
 	var rawCSV []byte
+	var useAI bool
 
 	if strings.Contains(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(10 << 20); err != nil {
@@ -766,6 +774,7 @@ func (s *Server) handleCSVPreview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		profileID = strings.TrimSpace(r.FormValue("profile_id"))
+		useAI = strings.EqualFold(strings.TrimSpace(r.FormValue("use_ai")), "true")
 		file, _, err := r.FormFile("file")
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "csv file is required")
@@ -782,6 +791,7 @@ func (s *Server) handleCSVPreview(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ProfileID string `json:"profile_id"`
 			CSVText   string `json:"csv_text"`
+			UseAI     bool   `json:"use_ai"`
 		}
 		if err := decodeJSON(r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid json")
@@ -789,6 +799,7 @@ func (s *Server) handleCSVPreview(w http.ResponseWriter, r *http.Request) {
 		}
 		profileID = strings.TrimSpace(req.ProfileID)
 		rawCSV = []byte(req.CSVText)
+		useAI = req.UseAI
 	}
 
 	if profileID == "" {
@@ -799,7 +810,7 @@ func (s *Server) handleCSVPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := csvimport.Preview(r.Context(), s.store, rawCSV, profileID)
+	res, err := csvimport.Preview(r.Context(), s.store, llm.NewProvider, rawCSV, profileID, useAI)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -839,6 +850,7 @@ func (s *Server) handleExportTransactionsCSV(w http.ResponseWriter, r *http.Requ
 		Month:      strings.TrimSpace(r.URL.Query().Get("month")),
 		CategoryID: strings.TrimSpace(r.URL.Query().Get("category_id")),
 		Source:     strings.TrimSpace(r.URL.Query().Get("source")),
+		TxType:     strings.TrimSpace(r.URL.Query().Get("tx_type")),
 		Query:      strings.TrimSpace(r.URL.Query().Get("q")),
 		Limit:      500,
 		Location:   loc,
@@ -854,7 +866,7 @@ func (s *Server) handleExportTransactionsCSV(w http.ResponseWriter, r *http.Requ
 	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
 
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"ID", "Date", "Merchant", "Amount", "Currency", "Category", "PaymentMethod", "Source", "Reconciled", "Note"})
+	_ = cw.Write([]string{"ID", "Type", "Date", "Merchant", "Amount", "Currency", "Category", "PaymentMethod", "Source", "Reconciled", "Note"})
 	for _, t := range txs {
 		recStr := "false"
 		if t.IsReconciled {
@@ -862,6 +874,7 @@ func (s *Server) handleExportTransactionsCSV(w http.ResponseWriter, r *http.Requ
 		}
 		_ = cw.Write([]string{
 			t.ID,
+			domain.NormalizeTxType(t.TxType),
 			t.OccurredAt.In(loc).Format("2006-01-02 15:04:05"),
 			t.Merchant,
 			fmt.Sprintf("%.2f", t.Amount),
@@ -938,4 +951,195 @@ func (s *Server) handleSendReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, data)
+}
+
+// --- Rule Tester & LLM Test / Defaults ---
+
+func (s *Server) handleTestRules(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Scope    string `json:"scope"`
+		AppName  string `json:"app_name"`
+		Merchant string `json:"merchant"`
+		Text     string `json:"text"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if req.Scope == "" {
+		req.Scope = "push"
+	}
+	rules, err := s.store.ListRules(r.Context())
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	cats, _ := s.store.ListCategories(r.Context())
+
+	skipped, skipReason := ingest.EvaluatePreFilters(rules, req.Scope, req.AppName, req.Text)
+	catID, pm, matchedCat := ingest.EvaluateCategorizeRules(rules, req.Scope, req.Merchant, req.Text)
+
+	catName := ""
+	for _, c := range cats {
+		if c.ID == catID {
+			catName = c.Icon + " " + c.Name
+			break
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"prefilter_skipped":  skipped,
+		"skip_reason":        skipReason,
+		"matched_categorize": matchedCat,
+		"category_id":        catID,
+		"category_name":      catName,
+		"payment_method":     pm,
+	})
+}
+
+func (s *Server) handleTestLLM(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		domain.LLMSettings
+		SampleText string `json:"sample_text"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+
+	cfg := req.LLMSettings
+	if cfg.APIKey == "***" || cfg.APIKey == "" {
+		var prev domain.LLMSettings
+		if err := s.store.GetSetting(r.Context(), "llm", &prev); err == nil && prev.APIKey != "" {
+			cfg.APIKey = prev.APIKey
+		}
+	}
+	cfg = llm.ApplyEnvFallback(cfg)
+
+	provider, err := llm.NewProvider(cfg)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	settings, _ := s.store.GetAllSettings(r.Context())
+	cats, _ := s.store.ListCategories(r.Context())
+	catNames := make([]string, 0, len(cats))
+	for _, c := range cats {
+		catNames = append(catNames, c.Name)
+	}
+
+	sample := strings.TrimSpace(req.SampleText)
+	if sample == "" {
+		sample = "セブン-イレブンで850円のお支払いが完了しました。"
+	}
+
+	start := time.Now()
+	res, err := provider.ExtractExpense(r.Context(), llm.ExtractRequest{
+		Source:               "push",
+		AppName:              "PayPay",
+		RawText:              sample,
+		ReceivedAt:           time.Now(),
+		DefaultCurrency:      settings.General.DefaultCurrency,
+		Timezone:             settings.General.Timezone,
+		Categories:           catNames,
+		PaymentMethods:       settings.General.PaymentMethods,
+		CustomInstructions:   cfg.CustomInstructions,
+		SystemPromptOverride: cfg.ExtractionSystemPrompt,
+	})
+	latencyMs := time.Since(start).Milliseconds()
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"provider":   provider.Name(),
+		"latency_ms": latencyMs,
+		"result":     res,
+	})
+}
+
+func (s *Server) handleGetLLMDefaults(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{
+		"extraction_system_prompt":     llm.DefaultExtractionSystemPrompt,
+		"report_system_prompt":         llm.DefaultReportSystemPrompt,
+		"csv_categorize_system_prompt": llm.DefaultCSVCategorizeSystemPrompt,
+	})
+}
+
+// --- Region Presets ---
+
+func (s *Server) handleListRegionPresets(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, domain.BuiltinRegionPresets())
+}
+
+func (s *Server) handleApplyRegionPreset(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PresetID           string `json:"preset_id"`
+		IncludeCSVProfiles *bool  `json:"include_csv_profiles"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	preset, ok := domain.FindRegionPreset(req.PresetID)
+	if !ok {
+		writeError(w, http.StatusNotFound, "region preset not found")
+		return
+	}
+
+	ctx := r.Context()
+	if err := s.store.SaveSetting(ctx, "general", domain.GeneralSettings{
+		DefaultCurrency: preset.DefaultCurrency,
+		Timezone:        preset.Timezone,
+		PaymentMethods:  preset.PaymentMethods,
+	}); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+
+	settings, err := s.store.GetAllSettings(ctx)
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	settings.LLM.CustomInstructions = preset.CustomInstructions
+	if err := s.store.SaveSetting(ctx, "llm", settings.LLM); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+
+	settings.Email.SenderWhitelist = preset.SenderWhitelist
+	if err := s.store.SaveSetting(ctx, "email", settings.Email); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+
+	includeCSV := true
+	if req.IncludeCSVProfiles != nil {
+		includeCSV = *req.IncludeCSVProfiles
+	}
+	if includeCSV {
+		for _, prof := range preset.CSVProfiles {
+			p := prof
+			if err := s.store.UpdateCSVProfile(ctx, &p); errors.Is(err, db.ErrNotFound) {
+				if err := s.store.CreateCSVProfile(ctx, &p); err != nil {
+					handleStoreErr(w, err)
+					return
+				}
+			} else if err != nil {
+				handleStoreErr(w, err)
+				return
+			}
+		}
+	}
+
+	updated, err := s.store.GetAllSettings(ctx)
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }

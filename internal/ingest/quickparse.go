@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 // QuickParseResult holds structured fields parsed from a natural language expense note.
 type QuickParseResult struct {
+	TxType        string  `json:"tx_type"`
 	Amount        float64 `json:"amount"`
 	Currency      string  `json:"currency"`
 	Merchant      string  `json:"merchant"`
@@ -27,15 +29,25 @@ type QuickParseResult struct {
 }
 
 var (
-	amountRegex       = regexp.MustCompile(`(?i)(?:([¥￥$]|JPY|HKD|USD)\s*)?([0-9０-９][0-9０-９,]*(?:\.[0-9０-９]+)?)\s*(円|蚊|JPY|HKD|USD)?`)
-	paymentHints      = []struct {
+	amountRegex = regexp.MustCompile(`(?i)(?:([¥￥$€£₩]|JPY|HKD|USD|TWD|EUR|GBP|CNY|RMB|SGD|AUD|CAD|KRW)\s*)?([0-9０-９][0-9０-９,]*(?:\.[0-9０-９]+)?)\s*(円|蚊|元|塊|圓|JPY|HKD|USD|TWD|EUR|GBP|CNY|RMB|SGD|AUD|CAD|KRW)?`)
+	paymentHints = []struct {
 		Keywords []string
 		Method   string
 	}{
 		{Keywords: []string{"paypay", "ペイペイ"}, Method: "PayPay"},
-		{Keywords: []string{"suica", "pasmo", "icoca", "ic"}, Method: "Suica / IC"},
+		{Keywords: []string{"suica", "pasmo", "icoca"}, Method: "Suica / IC"},
+		{Keywords: []string{"fps", "轉數快"}, Method: "FPS 轉數快"},
+		{Keywords: []string{"octopus", "八達通"}, Method: "Octopus 八達通"},
+		{Keywords: []string{"payme"}, Method: "PayMe"},
+		{Keywords: []string{"alipayhk", "alipay", "支付寶"}, Method: "AlipayHK"},
+		{Keywords: []string{"line pay", "linepay"}, Method: "LINE Pay"},
+		{Keywords: []string{"街口支付", "街口"}, Method: "街口支付"},
+		{Keywords: []string{"悠遊卡", "easycard"}, Method: "悠遊卡"},
 		{Keywords: []string{"apple pay", "applepay"}, Method: "Apple Pay"},
+		{Keywords: []string{"google pay", "googlepay"}, Method: "Google Pay"},
+		{Keywords: []string{"debit"}, Method: "Debit Card"},
 		{Keywords: []string{"credit", "card", "visa", "master", "amex", "jcb", "rakuten", "smbc", "信用卡", "卡"}, Method: "Credit Card"},
+		{Keywords: []string{"bank transfer", "銀行轉帳"}, Method: "Bank Transfer"},
 		{Keywords: []string{"cash", "現金", "現兜"}, Method: "Cash"},
 	}
 	categoryKeywordHints = []struct {
@@ -87,15 +99,16 @@ func (p *Pipeline) ParseNaturalText(ctx context.Context, text string) (*QuickPar
 			catNames = append(catNames, c.Name)
 		}
 		res, extractErr := provider.ExtractExpense(ctx, llm.ExtractRequest{
-			Source:             "manual_nl",
-			AppName:            "QuickAdd",
-			RawText:            text,
-			ReceivedAt:         now,
-			DefaultCurrency:    defaultCurrency,
-			Timezone:           settings.General.Timezone,
-			Categories:         catNames,
-			PaymentMethods:     settings.General.PaymentMethods,
-			CustomInstructions: llmCfg.CustomInstructions,
+			Source:               "manual_nl",
+			AppName:              "QuickAdd",
+			RawText:              text,
+			ReceivedAt:           now,
+			DefaultCurrency:      defaultCurrency,
+			Timezone:             settings.General.Timezone,
+			Categories:           catNames,
+			PaymentMethods:       settings.General.PaymentMethods,
+			CustomInstructions:   llmCfg.CustomInstructions,
+			SystemPromptOverride: llmCfg.ExtractionSystemPrompt,
 		})
 		if extractErr == nil && res != nil && res.Amount > 0 {
 			currency := strings.ToUpper(strings.TrimSpace(res.Currency))
@@ -115,6 +128,7 @@ func (p *Pipeline) ParseNaturalText(ctx context.Context, text string) (*QuickPar
 			}
 			occ := parseFlexibleTime(res.OccurredAt, loc, now.UTC())
 			return &QuickParseResult{
+				TxType:        domain.NormalizeTxType(res.TxType),
 				Amount:        res.Amount,
 				Currency:      currency,
 				Merchant:      merchant,
@@ -149,6 +163,7 @@ func (p *Pipeline) RecordNaturalText(ctx context.Context, text, source string) (
 	occ := parseFlexibleTime(parsed.OccurredAt, loc, time.Now().UTC())
 
 	tx := &domain.Transaction{
+		TxType:        domain.NormalizeTxType(parsed.TxType),
 		Amount:        parsed.Amount,
 		Currency:      parsed.Currency,
 		Merchant:      parsed.Merchant,
@@ -201,22 +216,43 @@ func parseNaturalTextFallback(
 			amount = v
 		}
 		switch {
-		case prefix == "HKD" || suffix == "HKD" || suffix == "蚊" || prefix == "$":
-			if suffix == "HKD" || prefix == "HKD" || suffix == "蚊" {
-				currency = "HKD"
+		case suffix != "" && suffix != "円" && suffix != "蚊" && suffix != "元" && suffix != "塊" && suffix != "圓":
+			if suffix == "RMB" {
+				currency = "CNY"
+			} else {
+				currency = suffix
 			}
-		case prefix == "USD" || suffix == "USD":
-			currency = "USD"
-		case prefix == "¥" || prefix == "￥" || prefix == "JPY" || suffix == "JPY" || suffix == "円":
+		case prefix != "" && prefix != "$" && prefix != "¥" && prefix != "￥" && prefix != "€" && prefix != "£" && prefix != "₩":
+			if prefix == "RMB" {
+				currency = "CNY"
+			} else {
+				currency = prefix
+			}
+		case suffix == "蚊":
+			currency = "HKD"
+		case suffix == "円" || prefix == "￥":
 			currency = "JPY"
+		case prefix == "€":
+			currency = "EUR"
+		case prefix == "£":
+			currency = "GBP"
+		case prefix == "₩":
+			currency = "KRW"
 		}
 		cleaned = strings.TrimSpace(normalized[:loc[0]] + " " + normalized[loc[1]:])
 	}
 
-	// Detect payment method from user-configured methods first, then built-in hints
+	// Detect transaction type from keywords
+	txType := detectTxType(normalized)
+
+	// Detect payment method from user-configured methods (longest match first), then built-in hints
 	paymentMethod := ""
 	lowerCleaned := strings.ToLower(cleaned)
-	for _, pm := range general.PaymentMethods {
+	sortedMethods := append([]string(nil), general.PaymentMethods...)
+	sort.Slice(sortedMethods, func(i, j int) bool {
+		return len(sortedMethods[i]) > len(sortedMethods[j])
+	})
+	for _, pm := range sortedMethods {
 		pmTrim := strings.TrimSpace(pm)
 		if pmTrim != "" && strings.Contains(lowerCleaned, strings.ToLower(pmTrim)) {
 			paymentMethod = pmTrim
@@ -225,6 +261,7 @@ func parseNaturalTextFallback(
 		}
 	}
 	if paymentMethod == "" {
+		lowerCleaned = strings.ToLower(cleaned)
 		for _, hint := range paymentHints {
 			for _, kw := range hint.Keywords {
 				if strings.Contains(lowerCleaned, kw) {
@@ -277,6 +314,7 @@ func parseNaturalTextFallback(
 	}
 
 	return &QuickParseResult{
+		TxType:        txType,
 		Amount:        amount,
 		Currency:      currency,
 		Merchant:      merchant,
@@ -287,6 +325,26 @@ func parseNaturalTextFallback(
 		Reason:        "本地關鍵字規則快速解析",
 		UsedLLM:       false,
 	}
+}
+
+func detectTxType(text string) string {
+	lower := strings.ToLower(text)
+	for _, kw := range []string{"退款", "退錢", "返金", "refund", "cashback"} {
+		if strings.Contains(lower, kw) {
+			return domain.TxTypeRefund
+		}
+	}
+	for _, kw := range []string{"收入", "出糧", "人工", "薪水", "薪金", "給与", "收款", "入帳", "salary", "income", "bonus"} {
+		if strings.Contains(lower, kw) {
+			return domain.TxTypeIncome
+		}
+	}
+	for _, kw := range []string{"轉帳", "轉數", "振込", "還卡數", "transfer"} {
+		if strings.Contains(lower, kw) {
+			return domain.TxTypeTransfer
+		}
+	}
+	return domain.TxTypeExpense
 }
 
 func normalizeFullWidthDigits(s string) string {

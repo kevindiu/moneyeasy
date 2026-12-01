@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Sparkles, Trash2, X } from 'lucide-react';
 import { api } from '../api/client';
-import type { Category, Transaction } from '../types';
+import type { Category, Transaction, TxType } from '../types';
 
 export interface QuickAddInitialData {
   id?: string;
+  tx_type?: TxType;
   amount?: number;
   currency?: string;
   merchant?: string;
@@ -24,6 +25,7 @@ interface QuickAddModalProps {
   defaultCurrency: string;
   onClose: () => void;
   onSubmit: (data: {
+    tx_type: TxType;
     amount: number;
     currency: string;
     merchant: string;
@@ -55,8 +57,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   onSubmit,
   onDelete,
 }) => {
+  const [txType, setTxType] = useState<TxType>('expense');
   const [amount, setAmount] = useState('');
-  const [currency, setCurrency] = useState(defaultCurrency || 'JPY');
+  const [currency, setCurrency] = useState(defaultCurrency || 'USD');
   const [merchant, setMerchant] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('');
@@ -75,8 +78,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     setError('');
     setNlText('');
     setParseMsg('');
+    setTxType(initial?.tx_type || 'expense');
     setAmount(initial?.amount && initial.amount > 0 ? String(initial.amount) : '');
-    setCurrency(initial?.currency || defaultCurrency || 'JPY');
+    setCurrency(initial?.currency || defaultCurrency || 'USD');
     setMerchant(initial?.merchant || '');
     setCategoryId(initial?.category_id || categories[0]?.id || '');
     setPaymentMethod(initial?.payment_method || paymentMethods[0] || '');
@@ -103,8 +107,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     try {
       const isoDate = occurredAt ? new Date(occurredAt).toISOString() : new Date().toISOString();
       await onSubmit({
+        tx_type: txType,
         amount: num,
-        currency: currency.trim().toUpperCase() || 'JPY',
+        currency: currency.trim().toUpperCase() || defaultCurrency || 'USD',
         merchant: merchant.trim(),
         category_id: categoryId,
         payment_method: paymentMethod.trim(),
@@ -128,6 +133,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     setError('');
     try {
       const res = await api.parseQuickText(nlText.trim());
+      if (res.tx_type) setTxType(res.tx_type);
       if (res.amount > 0) setAmount(String(res.amount));
       if (res.currency) setCurrency(res.currency);
       if (res.merchant) setMerchant(res.merchant);
@@ -186,7 +192,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="例如：頭先吉野家 650 PayPay"
+                  placeholder="例如：午餐 85 / 退款 200"
                   value={nlText}
                   onChange={(e) => setNlText(e.target.value)}
                   onKeyDown={(e) => {
@@ -209,6 +215,34 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
               {parseMsg && <div className="text-[11px] text-emerald-400">{parseMsg}</div>}
             </div>
           )}
+
+          {/* Transaction Type */}
+          <div>
+            <label className="block text-xs font-medium text-slate-400 mb-1.5">交易類型</label>
+            <div className="grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  { id: 'expense', label: '💸 支出' },
+                  { id: 'income', label: '💵 收入' },
+                  { id: 'refund', label: '↩️ 退款' },
+                  { id: 'transfer', label: '🔄 轉帳' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setTxType(opt.id)}
+                  className={`py-2 rounded-xl border text-xs font-medium transition ${
+                    txType === opt.id
+                      ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
           {/* Amount + Currency */}
           <div className="flex gap-2">
@@ -241,7 +275,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             <label className="block text-xs font-medium text-slate-400 mb-1">商戶 / 項目</label>
             <input
               type="text"
-              placeholder="例如：セブン-イレブン / 午餐"
+              placeholder="例如：午餐 / 超市 / 薪金"
               value={merchant}
               onChange={(e) => setMerchant(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
@@ -391,6 +425,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 export function txToInitial(tx: Transaction): QuickAddInitialData {
   return {
     id: tx.id,
+    tx_type: tx.tx_type || 'expense',
     amount: tx.amount,
     currency: tx.currency,
     merchant: tx.merchant,

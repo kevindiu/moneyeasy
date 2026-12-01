@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, Inbox, Plus } from 'lucide-react';
 import { api } from '../api/client';
-import type { DashboardSummary, Transaction } from '../types';
+import type { DashboardSummary, Transaction, TxType } from '../types';
 
 interface DashboardPageProps {
   refreshKey: number;
@@ -21,15 +21,51 @@ function shiftMonth(month: string, delta: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
+const ZERO_DECIMAL_CURRENCIES = new Set(['JPY', 'KRW', 'TWD', 'VND']);
+
 export function formatMoney(amount: number, currency: string): string {
+  const cur = (currency || 'USD').toUpperCase();
   try {
-    return new Intl.NumberFormat('ja-JP', {
+    return new Intl.NumberFormat(undefined, {
       style: 'currency',
-      currency: currency || 'JPY',
-      maximumFractionDigits: currency === 'JPY' ? 0 : 2,
+      currency: cur,
+      maximumFractionDigits: ZERO_DECIMAL_CURRENCIES.has(cur) ? 0 : 2,
     }).format(amount);
   } catch {
-    return `${currency} ${amount.toLocaleString()}`;
+    return `${cur} ${amount.toLocaleString()}`;
+  }
+}
+
+export function getTxTypeMeta(txType?: TxType) {
+  switch (txType) {
+    case 'income':
+      return {
+        label: '收入',
+        badgeClass: 'bg-emerald-500/20 text-emerald-300',
+        amountClass: 'text-emerald-400',
+        prefix: '+',
+      };
+    case 'refund':
+      return {
+        label: '退款',
+        badgeClass: 'bg-sky-500/20 text-sky-300',
+        amountClass: 'text-sky-300',
+        prefix: '+',
+      };
+    case 'transfer':
+      return {
+        label: '轉帳',
+        badgeClass: 'bg-slate-700 text-slate-300',
+        amountClass: 'text-slate-400',
+        prefix: '',
+      };
+    default:
+      return {
+        label: '支出',
+        badgeClass: 'bg-slate-800 text-slate-300',
+        amountClass: 'text-white',
+        prefix: '',
+      };
   }
 }
 
@@ -116,11 +152,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       {/* KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         <div className="col-span-2 sm:col-span-1 p-4 rounded-2xl bg-gradient-to-br from-emerald-950/80 to-slate-900 border border-emerald-500/20">
-          <div className="text-xs text-emerald-300/80 font-medium">本月總支出</div>
+          <div className="text-xs text-emerald-300/80 font-medium">本月淨支出</div>
           <div className="mt-1 text-2xl sm:text-3xl font-bold text-white tabular-nums">
-            {loading ? '...' : formatMoney(summary?.total_amount || 0, summary?.currency || 'JPY')}
+            {loading ? '...' : formatMoney(summary?.total_amount || 0, summary?.currency || 'USD')}
           </div>
-          <div className="mt-1 text-xs text-slate-400">{summary?.transaction_count || 0} 筆交易</div>
+          <div className="mt-1 text-xs text-slate-400">
+            {summary?.transaction_count || 0} 筆交易
+            {(summary?.total_refund || 0) > 0 && (
+              <span className="text-sky-300">
+                {' '}
+                · 退款 {formatMoney(summary?.total_refund || 0, summary?.currency || 'USD')}
+              </span>
+            )}
+          </div>
+          {(summary?.total_income || 0) > 0 && (
+            <div className="mt-1 text-xs text-emerald-300">
+              收入 {formatMoney(summary?.total_income || 0, summary?.currency || 'USD')} · 結餘{' '}
+              {formatMoney(summary?.net_amount || 0, summary?.currency || 'USD')}
+            </div>
+          )}
         </div>
 
         <button
@@ -159,7 +209,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
           <div className="flex items-end gap-1 h-24">
             {summary.daily_trend.map((d) => {
-              const pct = Math.max(4, Math.round((d.total_amount / maxDaily) * 100));
+              const barAmt = Math.max(0, d.total_amount);
+              const pct = Math.max(4, Math.round((barAmt / maxDaily) * 100));
               const dayNum = d.date.slice(-2);
               return (
                 <div
@@ -169,11 +220,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 >
                   <div
                     className={`w-full rounded-t-sm transition-all ${
-                      d.total_amount > 0
+                      barAmt > 0
                         ? 'bg-emerald-500/80 group-hover:bg-emerald-400'
                         : 'bg-slate-800/70'
                     }`}
-                    style={{ height: d.total_amount > 0 ? `${pct}%` : '3px' }}
+                    style={{ height: barAmt > 0 ? `${pct}%` : '3px' }}
                   />
                   {Number(dayNum) % 5 === 0 && (
                     <span className="text-[9px] text-slate-500 mt-1">{Number(dayNum)}</span>
@@ -257,34 +308,43 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <p className="text-sm text-slate-500 py-4 text-center">未有交易，撳右下角 + 手動記數或由 iOS Shortcut 轉發通知</p>
         ) : (
           <div className="divide-y divide-slate-800/80">
-            {summary.recent_transactions.map((tx) => (
-              <button
-                key={tx.id}
-                onClick={() => onEditTx(tx)}
-                className="w-full py-2.5 flex items-center justify-between text-left hover:bg-slate-800/40 px-2 -mx-2 rounded-xl transition"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-slate-800 flex items-center justify-center text-lg shrink-0">
-                    {tx.category_icon || '📦'}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-white truncate">
-                      {tx.merchant || tx.category_name || '未命名消費'}
+            {summary.recent_transactions.map((tx) => {
+              const meta = getTxTypeMeta(tx.tx_type);
+              return (
+                <button
+                  key={tx.id}
+                  onClick={() => onEditTx(tx)}
+                  className="w-full py-2.5 flex items-center justify-between text-left hover:bg-slate-800/40 px-2 -mx-2 rounded-xl transition"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-slate-800 flex items-center justify-center text-lg shrink-0">
+                      {tx.category_icon || '📦'}
                     </div>
-                    <div className="text-xs text-slate-400 flex items-center gap-1.5">
-                      <span>{new Date(tx.occurred_at).toLocaleString('zh-HK', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
-                      {tx.payment_method && <span>· {tx.payment_method}</span>}
-                      <span className="px-1.5 py-0.2 rounded bg-slate-800 text-[10px] uppercase text-slate-400">
-                        {tx.source}
-                      </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-sm font-medium text-white truncate">
+                        <span className="truncate">{tx.merchant || tx.category_name || '未命名項目'}</span>
+                        {tx.tx_type && tx.tx_type !== 'expense' && (
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${meta.badgeClass}`}>
+                            {meta.label}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-400 flex items-center gap-1.5">
+                        <span>{new Date(tx.occurred_at).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                        {tx.payment_method && <span>· {tx.payment_method}</span>}
+                        <span className="px-1.5 py-0.2 rounded bg-slate-800 text-[10px] uppercase text-slate-400">
+                          {tx.source}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div className="text-sm font-bold text-white tabular-nums pl-2">
-                  {formatMoney(tx.amount, tx.currency)}
-                </div>
-              </button>
-            ))}
+                  <div className={`text-sm font-bold tabular-nums pl-2 ${meta.amountClass}`}>
+                    {meta.prefix}
+                    {formatMoney(tx.amount, tx.currency)}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>

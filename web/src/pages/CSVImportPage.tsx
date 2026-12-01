@@ -14,6 +14,7 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
   const [profileId, setProfileId] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [csvText, setCsvText] = useState('');
+  const [useAI, setUseAI] = useState(true);
   const [preview, setPreview] = useState<CSVPreviewResponse | null>(null);
   const [actions, setActions] = useState<Record<number, CSVActionType>>({});
   const [rowCats, setRowCats] = useState<Record<number, string>>({});
@@ -38,8 +39,8 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
     setMsg('');
     try {
       const res = file
-        ? await api.previewCSVFile(profileId, file)
-        : await api.previewCSVText(profileId, csvText);
+        ? await api.previewCSVFile(profileId, file, useAI)
+        : await api.previewCSVText(profileId, csvText, useAI);
       setPreview(res);
       const initActions: Record<number, CSVActionType> = {};
       const initCats: Record<number, string> = {};
@@ -156,25 +157,35 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
           </div>
         )}
 
-        <div className="flex justify-end gap-2">
-          {file && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={useAI}
+              onChange={(e) => setUseAI(e.target.checked)}
+            />
+            用 AI 批次自動分類未知商戶（無命中商戶規則時）
+          </label>
+          <div className="flex gap-2">
+            {file && (
+              <button
+                type="button"
+                onClick={() => setFile(null)}
+                className="px-3 py-2 rounded-xl bg-slate-800 text-xs text-slate-300"
+              >
+                清除檔案
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setFile(null)}
-              className="px-3 py-2 rounded-xl bg-slate-800 text-xs text-slate-300"
+              disabled={loading || (!file && !csvText.trim())}
+              onClick={handlePreview}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 disabled:opacity-50"
             >
-              清除檔案
+              <FileSpreadsheet className="w-4 h-4" />
+              {loading ? '分析中...' : '預覽對數'}
             </button>
-          )}
-          <button
-            type="button"
-            disabled={loading || (!file && !csvText.trim())}
-            onClick={handlePreview}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 disabled:opacity-50"
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            {loading ? '分析中...' : '預覽對數'}
-          </button>
+          </div>
         </div>
       </div>
 
@@ -202,9 +213,16 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
             </div>
           </div>
 
-          <div className="text-xs text-slate-400">
-            偵測編碼：<span className="text-slate-200 font-mono">{preview.detected_encoding}</span> · 格式：
-            {preview.profile_name}
+          <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
+            <span>
+              偵測編碼：<span className="text-slate-200 font-mono">{preview.detected_encoding}</span> · 格式：
+              {preview.profile_name}
+            </span>
+            {preview.ai_categorized_count > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                ✨ AI 自動分類了 {preview.ai_categorized_count} 筆未知商戶
+              </span>
+            )}
           </div>
 
           <div className="rounded-2xl bg-slate-900 border border-slate-800 divide-y divide-slate-800">

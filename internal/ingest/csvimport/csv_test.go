@@ -9,6 +9,7 @@ import (
 
 	"github.com/kevindiu/moneyeasy/internal/db"
 	"github.com/kevindiu/moneyeasy/internal/domain"
+	"github.com/kevindiu/moneyeasy/internal/llm"
 	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/transform"
 )
@@ -75,7 +76,7 @@ func TestShiftJISPayPayCSVPreviewAndCommit(t *testing.T) {
 
 	sjisBytes := toShiftJIS(t, csvUTF8)
 
-	preview, err := Preview(ctx, store, sjisBytes, "csv_paypay_jp")
+	preview, err := Preview(ctx, store, nil, sjisBytes, "csv_paypay_jp", false)
 	if err != nil {
 		t.Fatalf("Preview error: %v", err)
 	}
@@ -135,5 +136,48 @@ func TestShiftJISPayPayCSVPreviewAndCommit(t *testing.T) {
 	}
 	if !reloaded.IsReconciled {
 		t.Fatalf("expected existingTx.IsReconciled=true after CSV commit")
+	}
+}
+
+type mockCSVLLM struct {
+	lastSys string
+}
+
+func (m *mockCSVLLM) Name() string { return "mock:csv" }
+func (m *mockCSVLLM) ExtractExpense(_ context.Context, _ llm.ExtractRequest) (*llm.ExtractResult, error) {
+	return &llm.ExtractResult{}, nil
+}
+func (m *mockCSVLLM) CompleteText(_ context.Context, sys, _ string) (string, error) {
+	m.lastSys = sys
+	return "```json\n{\"JR東日本\": \"交通\", \"一蘭拉麵\": \"飲食\"}\n```", nil
+}
+
+func TestCSVBatchAICategorization(t *testing.T) {
+	store := newCSVTestStore(t)
+	ctx := context.Background()
+
+	// Set custom CSV prompt
+	var llmCfg domain.LLMSettings
+	_ = store.GetSetting(ctx, "llm", &llmCfg)
+	llmCfg.CSVCategorizeSystemPrompt = "Custom CSV Prompt: [{{categories}}]"
+	_ = store.SaveSetting(ctx, "llm", llmCfg)
+
+	mock := &mockCSVLLM{}
+	csvData := "Date,Merchant,Amount\n2026-12-01,JR東日本,520\n2026-12-01,一蘭拉麵,1200\n"
+
+	preview, err := Preview(ctx, store, func(_ domain.LLMSettings) (llm.Provider, error) {
+		return mock, nil
+	}, []byte(csvData), "csv_generic", true)
+	if err != nil {
+		t.Fatalf("Preview error: %v", err)
+	}
+	if preview.AICategorizedCount != 2 {
+		t.Fatalf("expected AICategorizedCount=2, got %d", preview.AICategorizedCount)
+	}
+	if preview.Rows[0].CategoryID != "cat_transport" || preview.Rows[1].CategoryID != "cat_food" {
+		t.Fatalf("unexpected AI categories: row0=%s row1=%s", preview.Rows[0].CategoryID, preview.Rows[1].CategoryID)
+	}
+	if !bytes.Contains([]byte(mock.lastSys), []byte("Custom CSV Prompt:")) {
+		t.Fatalf("expected custom CSV system prompt passed, got %q", mock.lastSys)
 	}
 }

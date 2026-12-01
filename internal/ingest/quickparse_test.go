@@ -68,3 +68,37 @@ func TestQuickParseWithLLMAndRules(t *testing.T) {
 		t.Fatalf("expected cat_konbini from categorize rule, got %s", res.CategoryID)
 	}
 }
+
+func TestQuickParseGeneralTxTypesAndPaymentMethods(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	err := store.SaveSetting(ctx, "general", domain.GeneralSettings{
+		DefaultCurrency: "HKD",
+		Timezone:        "Asia/Hong_Kong",
+		PaymentMethods:  []string{"Octopus", "FPS", "LINE Pay"},
+	})
+	if err != nil {
+		t.Fatalf("SaveSetting general error: %v", err)
+	}
+
+	p := NewPipeline(store, nil)
+
+	// Custom configured payment method + refund keyword
+	refundRes, err := p.ParseNaturalText(ctx, "Amazon 退款 120 HKD Octopus")
+	if err != nil {
+		t.Fatalf("ParseNaturalText refund error: %v", err)
+	}
+	if refundRes.TxType != domain.TxTypeRefund || refundRes.Currency != "HKD" || refundRes.PaymentMethod != "Octopus" || refundRes.Amount != 120 {
+		t.Fatalf("unexpected refund quick-parse result: %+v", refundRes)
+	}
+
+	// Income keyword + default currency inherited
+	incRes, err := p.ParseNaturalText(ctx, "出糧 25000 FPS")
+	if err != nil {
+		t.Fatalf("ParseNaturalText income error: %v", err)
+	}
+	if incRes.TxType != domain.TxTypeIncome || incRes.Currency != "HKD" || incRes.PaymentMethod != "FPS" || incRes.Amount != 25000 {
+		t.Fatalf("unexpected income quick-parse result: %+v", incRes)
+	}
+}
