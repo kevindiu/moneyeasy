@@ -203,6 +203,7 @@ type LLMSettings struct {
 	ExtractionSystemPrompt    string  `json:"extraction_system_prompt"`
 	ReportSystemPrompt        string  `json:"report_system_prompt"`
 	CSVCategorizeSystemPrompt string  `json:"csv_categorize_system_prompt"`
+	CSVDetectSystemPrompt     string  `json:"csv_detect_system_prompt"`
 }
 
 // DedupSettings configures duplicate detection windows.

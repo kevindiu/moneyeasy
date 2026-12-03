@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, Inbox, Plus } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, Inbox, TrendingUp } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type { DashboardPeriod, DashboardSummary, Transaction, TxType } from '../types';
@@ -76,7 +76,6 @@ export function getTxTypeMeta(txType?: TxType) {
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   refreshKey,
   onNavigate,
-  onOpenQuickAdd,
   onEditTx,
 }) => {
   const { t } = useI18n();
@@ -227,16 +226,32 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
         </button>
 
-        <button
-          onClick={onOpenQuickAdd}
-          className="p-4 rounded-2xl bg-slate-900 border border-dashed border-emerald-500/40 hover:border-emerald-400 text-left transition flex flex-col justify-between"
-        >
-          <div className="text-xs text-emerald-400 font-medium">快速記帳</div>
-          <div className="flex items-center gap-2 mt-2 text-white font-semibold text-sm">
-            <Plus className="w-4 h-4 text-emerald-400" />
-            手動入數
+        <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col justify-between">
+          <div className="flex items-center gap-1.5 text-xs text-slate-400">
+            <TrendingUp className="w-3.5 h-3.5 text-emerald-400" /> {t('dashboard.incomeBalance')}
           </div>
-        </button>
+          <div
+            className={`mt-1 text-2xl font-bold tabular-nums ${
+              (summary?.net_amount || 0) >= 0 ? 'text-emerald-400' : 'text-slate-100'
+            }`}
+          >
+            {loading
+              ? '...'
+              : `${(summary?.net_amount || 0) > 0 ? '+' : ''}${formatMoney(
+                  summary?.net_amount || 0,
+                  summary?.currency || 'USD',
+                )}`}
+          </div>
+          <div className="mt-1 text-xs text-slate-400 tabular-nums">
+            收入 {formatMoney(summary?.total_income || 0, summary?.currency || 'USD')}
+            {(summary?.total_refund || 0) > 0 && (
+              <span className="text-sky-300">
+                {' '}
+                · 退款 {formatMoney(summary?.total_refund || 0, summary?.currency || 'USD')}
+              </span>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Daily Trend Bar Chart */}
@@ -288,9 +303,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
       {/* Category Breakdown */}
       <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
-        <h2 className="text-sm font-semibold text-slate-200 mb-3">分類佔比</h2>
+        <h2 className="text-sm font-semibold text-slate-200 mb-3">{t('dashboard.categoryBreakdown')}</h2>
         {!summary || summary.category_breakdown.length === 0 ? (
-          <p className="text-sm text-slate-500 py-4 text-center">今個月仲未有記帳紀錄</p>
+          <p className="text-sm text-slate-500 py-4 text-center">{t('dashboard.noCategoryData')}</p>
         ) : (
           <div className="space-y-3">
             {summary.category_breakdown.map((c) => {
@@ -305,7 +320,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <span>{c.category_icon}</span>
                       <span className="font-medium text-slate-200">{c.category_name}</span>
                       <span className="text-xs text-slate-500">({c.count})</span>
-                      {c.budget_monthly > 0 && (
+                      {period === 'month' && c.budget_monthly > 0 && (
                         <span
                           className={`text-[11px] px-1.5 py-0.5 rounded ${
                             c.total_amount > c.budget_monthly
@@ -346,16 +361,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       {/* Recent Transactions */}
       <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-semibold text-slate-200">最近交易</h2>
+          <h2 className="text-sm font-semibold text-slate-200">{t('dashboard.recentTx')}</h2>
           <button
             onClick={() => onNavigate('transactions')}
             className="text-xs text-emerald-400 hover:text-emerald-300"
           >
-            睇全部 →
+            {t('dashboard.seeAll')}
           </button>
         </div>
         {!summary || summary.recent_transactions.length === 0 ? (
-          <p className="text-sm text-slate-500 py-4 text-center">未有交易，撳右下角 + 手動記數或透過 Push / Email Webhook 自動入數</p>
+          <p className="text-sm text-slate-500 py-4 text-center">{t('dashboard.noRecentTx')}</p>
         ) : (
           <div className="divide-y divide-slate-800/80">
             {summary.recent_transactions.map((tx) => {

@@ -535,6 +535,18 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		handleStoreErr(w, err)
 		return
 	}
+	if strings.TrimSpace(all.LLM.ExtractionSystemPrompt) == "" {
+		all.LLM.ExtractionSystemPrompt = llm.DefaultExtractionSystemPrompt
+	}
+	if strings.TrimSpace(all.LLM.ReportSystemPrompt) == "" {
+		all.LLM.ReportSystemPrompt = llm.DefaultReportSystemPrompt
+	}
+	if strings.TrimSpace(all.LLM.CSVCategorizeSystemPrompt) == "" {
+		all.LLM.CSVCategorizeSystemPrompt = llm.DefaultCSVCategorizeSystemPrompt
+	}
+	if strings.TrimSpace(all.LLM.CSVDetectSystemPrompt) == "" {
+		all.LLM.CSVDetectSystemPrompt = llm.DefaultCSVDetectSystemPrompt
+	}
 	writeJSON(w, http.StatusOK, all)
 }
 
@@ -836,7 +848,7 @@ func (s *Server) handleCSVPreview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if profileID == "" {
-		profileID = "csv_generic"
+		profileID = "auto"
 	}
 	if len(rawCSV) == 0 {
 		writeError(w, http.StatusBadRequest, "csv content is empty")
@@ -1101,6 +1113,7 @@ func (s *Server) handleGetLLMDefaults(w http.ResponseWriter, _ *http.Request) {
 		"extraction_system_prompt":     llm.DefaultExtractionSystemPrompt,
 		"report_system_prompt":         llm.DefaultReportSystemPrompt,
 		"csv_categorize_system_prompt": llm.DefaultCSVCategorizeSystemPrompt,
+		"csv_detect_system_prompt":     llm.DefaultCSVDetectSystemPrompt,
 	})
 }
 

@@ -44,6 +44,11 @@ const DefaultCSVCategorizeSystemPrompt = `You are a personal finance assistant. 
 Return ONLY a valid JSON object mapping each exact merchant string to the best category name from the allowed list, e.g.:
 {"Starbucks": "飲食", "Uber": "交通"}`
 
+const DefaultCSVDetectSystemPrompt = `You are a CSV schema detector for a personal finance app.
+Given the first few rows of a bank/card CSV, return ONLY valid JSON:
+{"date_column": string, "merchant_column": string, "amount_column": string, "type_column": string, "sign_mode": "positive_expense"|"negative_expense"}
+Use exact header names if a header row exists, otherwise 0-based column index strings like "0", "1", "2".`
+
 // ExtractRequest provides all context required for the LLM to classify and extract an expense.
 type ExtractRequest struct {
 	Source               string
@@ -83,13 +88,14 @@ type Provider interface {
 
 // ProviderMeta describes a registered LLM provider for API discovery and dynamic UI selection.
 type ProviderMeta struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Description     string `json:"description"`
-	DefaultModel    string `json:"default_model"`
-	EnvVar          string `json:"env_var,omitempty"`
-	RequiresAPIKey  bool   `json:"requires_api_key"`
-	SupportsBaseURL bool   `json:"supports_base_url"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Description     string   `json:"description"`
+	DefaultModel    string   `json:"default_model"`
+	Models          []string `json:"models"`
+	EnvVar          string   `json:"env_var,omitempty"`
+	RequiresAPIKey  bool     `json:"requires_api_key"`
+	SupportsBaseURL bool     `json:"supports_base_url"`
 }
 
 // ProviderFactory constructs a Provider instance from runtime settings.
@@ -141,6 +147,7 @@ func init() {
 		Name:            "Google Gemini",
 		Description:     "Google Gemini API (gemini-2.5-flash / gemini-2.5-pro)",
 		DefaultModel:    "gemini-2.5-flash",
+		Models:          []string{"gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash"},
 		EnvVar:          "GEMINI_API_KEY",
 		RequiresAPIKey:  true,
 		SupportsBaseURL: true,
@@ -160,6 +167,7 @@ func init() {
 		Name:            "OpenAI",
 		Description:     "OpenAI Chat Completions API (gpt-4o-mini / gpt-4.1-mini)",
 		DefaultModel:    "gpt-4o-mini",
+		Models:          []string{"gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4o", "o4-mini"},
 		EnvVar:          "OPENAI_API_KEY",
 		RequiresAPIKey:  true,
 		SupportsBaseURL: true,
@@ -183,6 +191,7 @@ func init() {
 		Name:            "Anthropic Claude",
 		Description:     "Anthropic Messages API (claude-3-5-haiku / claude-sonnet)",
 		DefaultModel:    "claude-3-5-haiku-latest",
+		Models:          []string{"claude-3-5-haiku-latest", "claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-sonnet-latest"},
 		EnvVar:          "ANTHROPIC_API_KEY",
 		RequiresAPIKey:  true,
 		SupportsBaseURL: true,
@@ -202,6 +211,7 @@ func init() {
 		Name:            "OpenAI-Compatible (Ollama / OpenRouter / DeepSeek)",
 		Description:     "任何相容 OpenAI Chat API 嘅本地或雲端模型服務",
 		DefaultModel:    "gpt-4o-mini",
+		Models:          []string{"gpt-4o-mini", "deepseek-chat", "llama3.2", "qwen2.5:7b", "google/gemini-2.5-flash"},
 		EnvVar:          "OPENAI_API_KEY",
 		RequiresAPIKey:  false,
 		SupportsBaseURL: true,

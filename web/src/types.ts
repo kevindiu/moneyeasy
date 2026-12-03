@@ -121,6 +121,7 @@ export interface LLMProviderMeta {
   name: string;
   description: string;
   default_model: string;
+  models?: string[];
   env_var?: string;
   requires_api_key: boolean;
   supports_base_url: boolean;
@@ -136,6 +137,7 @@ export interface LLMSettings {
   extraction_system_prompt: string;
   report_system_prompt: string;
   csv_categorize_system_prompt: string;
+  csv_detect_system_prompt: string;
 }
 
 export interface DedupSettings {
@@ -203,6 +205,8 @@ export interface CSVPreviewResponse {
   profile_id: string;
   profile_name: string;
   detected_encoding: string;
+  detected_profile?: CSVProfile;
+  used_llm_detect?: boolean;
   ai_categorized_count: number;
   summary: {
     total: number;

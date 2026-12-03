@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  FileSpreadsheet,
   Inbox,
   LayoutDashboard,
   ListOrdered,
@@ -34,6 +33,7 @@ export function App() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [settings, setSettings] = useState<AllSettings | null>(null);
   const [appVersion, setAppVersion] = useState<string>('');
+  const [needsReviewCount, setNeedsReviewCount] = useState(0);
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -42,9 +42,14 @@ export function App() {
   const [rescueEventId, setRescueEventId] = useState<string | null>(null);
 
   const loadBootstrap = useCallback(async () => {
-    const [cats, sett] = await Promise.all([api.listCategories(), api.getSettings()]);
+    const [cats, sett, reviewEvs] = await Promise.all([
+      api.listCategories(),
+      api.getSettings(),
+      api.listEvents({ status: 'needs_review' }).catch(() => []),
+    ]);
     setCategories(cats);
     setSettings(sett);
+    setNeedsReviewCount(reviewEvs.length);
   }, []);
 
   useEffect(() => {
@@ -191,9 +196,10 @@ export function App() {
     { id: 'dashboard', label: t('nav.dashboard'), icon: LayoutDashboard },
     { id: 'transactions', label: t('nav.transactions'), icon: ListOrdered },
     { id: 'inbox', label: t('nav.inbox'), icon: Inbox },
-    { id: 'csv', label: t('nav.csv'), icon: FileSpreadsheet },
     { id: 'settings', label: t('nav.settings'), icon: Settings },
   ];
+
+  const isNavActive = (id: Tab) => tab === id || (id === 'transactions' && tab === 'csv');
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col md:flex-row">
@@ -214,19 +220,26 @@ export function App() {
         <nav className="space-y-1 flex-1">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const active = tab === item.id;
+            const active = isNavActive(item.id);
             return (
               <button
                 key={item.id}
                 onClick={() => setTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
                   active
                     ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                 }`}
               >
-                <Icon className="w-4 h-4" />
-                {item.label}
+                <span className="flex items-center gap-3">
+                  <Icon className="w-4 h-4" />
+                  {item.label}
+                </span>
+                {item.id === 'inbox' && needsReviewCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold leading-none">
+                    {needsReviewCount > 99 ? '99+' : needsReviewCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -265,31 +278,23 @@ export function App() {
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
-          <select
-            aria-label="Language"
-            value={lang}
-            onChange={(e) => setLang(e.target.value as Locale)}
-            className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300"
-          >
-            {LOCALE_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-          <button
-            onClick={openQuickAdd}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-500 text-slate-950 text-xs font-semibold"
-          >
-            <Plus className="w-3.5 h-3.5" /> {t('action.quickAddShort')}
-          </button>
-        </div>
+        <select
+          aria-label="Language"
+          value={lang}
+          onChange={(e) => setLang(e.target.value as Locale)}
+          className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300"
+        >
+          {LOCALE_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
       </header>
 
       {/* Main Content */}
       <main className="flex-1 md:pl-60 pb-24 md:pb-10">
-        <div className="max-w-4xl mx-auto p-4 sm:p-6">
+        <div className="max-w-5xl mx-auto p-4 sm:p-6">
           {tab === 'dashboard' && (
             <DashboardPage
               refreshKey={refreshKey}
@@ -304,6 +309,7 @@ export function App() {
               categories={categories}
               defaultCurrency={settings?.general.default_currency || 'USD'}
               onEditTx={openEditTx}
+              onOpenCSVImport={() => setTab('csv')}
             />
           )}
           {tab === 'inbox' && settings && (
@@ -317,7 +323,11 @@ export function App() {
             />
           )}
           {tab === 'csv' && (
-            <CSVImportPage categories={categories} onRefreshAll={refreshAll} />
+            <CSVImportPage
+              categories={categories}
+              onRefreshAll={refreshAll}
+              onBack={() => setTab('transactions')}
+            />
           )}
           {tab === 'settings' && settings && (
             <SettingsPage
@@ -330,21 +340,12 @@ export function App() {
         </div>
       </main>
 
-      {/* Floating + Button (Mobile & Desktop quick access) */}
-      <button
-        onClick={openQuickAdd}
-        aria-label="手動記數"
-        className="md:hidden fixed right-4 bottom-20 z-40 w-14 h-14 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-xl shadow-emerald-500/30 flex items-center justify-center transition active:scale-95"
-      >
-        <Plus className="w-7 h-7" />
-      </button>
-
-      {/* Mobile Bottom Nav */}
+      {/* Mobile Bottom Nav (4 high-frequency tabs + center Quick Add button) */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 pb-safe">
-        <div className="grid grid-cols-5">
-          {navItems.map((item) => {
+        <div className="grid grid-cols-5 items-center">
+          {navItems.slice(0, 2).map((item) => {
             const Icon = item.icon;
-            const active = tab === item.id;
+            const active = isNavActive(item.id);
             return (
               <button
                 key={item.id}
@@ -354,6 +355,42 @@ export function App() {
                 }`}
               >
                 <Icon className="w-5 h-5 mb-0.5" />
+                {item.label}
+              </button>
+            );
+          })}
+
+          {/* Center Quick Add Action */}
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={openQuickAdd}
+              aria-label={t('action.quickAdd')}
+              className="-mt-5 w-13 h-13 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/30 border-4 border-slate-950 flex items-center justify-center transition active:scale-95"
+            >
+              <Plus className="w-6 h-6 stroke-[2.5]" />
+            </button>
+          </div>
+
+          {navItems.slice(2).map((item) => {
+            const Icon = item.icon;
+            const active = isNavActive(item.id);
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className={`relative flex flex-col items-center justify-center py-2.5 text-[11px] font-medium ${
+                  active ? 'text-emerald-400' : 'text-slate-400'
+                }`}
+              >
+                <span className="relative">
+                  <Icon className="w-5 h-5 mb-0.5" />
+                  {item.id === 'inbox' && needsReviewCount > 0 && (
+                    <span className="absolute -top-1 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-amber-500 text-slate-950 text-[9px] font-bold flex items-center justify-center leading-none">
+                      {needsReviewCount > 99 ? '99+' : needsReviewCount}
+                    </span>
+                  )}
+                </span>
                 {item.label}
               </button>
             );

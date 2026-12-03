@@ -1,25 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, FileSpreadsheet, Sparkles, Upload } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, ChevronDown, FileSpreadsheet, Sparkles, Upload } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
-import type { CSVActionType, CSVDetectResult, CSVPreviewResponse, CSVProfile, Category } from '../types';
+import type { CSVActionType, CSVPreviewResponse, CSVProfile, Category } from '../types';
 import { formatMoney } from './DashboardPage';
 
 interface CSVImportPageProps {
   categories: Category[];
   onRefreshAll: () => void;
+  onBack?: () => void;
 }
 
-export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefreshAll }) => {
+export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefreshAll, onBack }) => {
   const { t } = useI18n();
   const [profiles, setProfiles] = useState<CSVProfile[]>([]);
-  const [profileId, setProfileId] = useState('');
+  const [profileId, setProfileId] = useState('auto');
   const [file, setFile] = useState<File | null>(null);
   const [csvText, setCsvText] = useState('');
   const [useAI, setUseAI] = useState(true);
-  const [detected, setDetected] = useState<CSVDetectResult | null>(null);
-  const [detectName, setDetectName] = useState('');
-  const [detecting, setDetecting] = useState(false);
   const [preview, setPreview] = useState<CSVPreviewResponse | null>(null);
   const [actions, setActions] = useState<Record<number, CSVActionType>>({});
   const [rowCats, setRowCats] = useState<Record<number, string>>({});
@@ -31,70 +29,18 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
   useEffect(() => {
     api.listCSVProfiles().then((list) => {
       setProfiles(list);
-      if (list.length > 0 && !profileId) {
-        setProfileId(list[0].id);
-      }
     });
-  }, [profileId]);
-
-  const handleAutoDetect = async () => {
-    if (!file && !csvText.trim()) return;
-    setDetecting(true);
-    setError('');
-    setMsg('');
-    try {
-      const res = file ? await api.detectCSVFile(file) : await api.detectCSVText(csvText);
-      setDetected(res);
-      setDetectName(file ? file.name.replace(/\.csv$/i, '') : res.profile.name);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '自動偵測失敗');
-    } finally {
-      setDetecting(false);
-    }
-  };
-
-  const handleSaveDetectedAndPreview = async () => {
-    if (!detected) return;
-    setLoading(true);
-    setError('');
-    try {
-      const created = await api.createCSVProfile({
-        ...detected.profile,
-        name: detectName.trim() || detected.profile.name,
-      });
-      const updated = await api.listCSVProfiles();
-      setProfiles(updated);
-      setProfileId(created.id);
-      setDetected(null);
-      const res = file
-        ? await api.previewCSVFile(created.id, file, useAI)
-        : await api.previewCSVText(created.id, csvText, useAI);
-      setPreview(res);
-      const initActions: Record<number, CSVActionType> = {};
-      const initCats: Record<number, string> = {};
-      res.rows.forEach((r) => {
-        initActions[r.row_number] = r.suggested_action;
-        initCats[r.row_number] = r.category_id;
-      });
-      setActions(initActions);
-      setRowCats(initCats);
-      setMsg(`✨ 已建立新 CSV Profile「${created.name}」並完成預覽`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '儲存失敗');
-    } finally {
-      setLoading(false);
-    }
-  };
+  }, []);
 
   const handlePreview = async () => {
-    if (!profileId) return;
     setLoading(true);
     setError('');
     setMsg('');
     try {
+      const targetProfile = profileId || 'auto';
       const res = file
-        ? await api.previewCSVFile(profileId, file, useAI)
-        : await api.previewCSVText(profileId, csvText, useAI);
+        ? await api.previewCSVFile(targetProfile, file, useAI)
+        : await api.previewCSVText(targetProfile, csvText, useAI);
       setPreview(res);
       const initActions: Record<number, CSVActionType> = {};
       const initCats: Record<number, string> = {};
@@ -147,10 +93,19 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
 
   return (
     <div className="space-y-4">
-      <div>
+      <div className="space-y-1">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-emerald-300 mb-1"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> {t('csv.backToTx')}
+          </button>
+        )}
         <h1 className="text-xl font-bold text-white">{t('csv.title')}</h1>
         <p className="text-xs text-slate-400">
-          支援任何銀行 / 信用卡 CSV（自動偵測 UTF-8 / Shift-JIS 編碼），自動核對原有 Push / Email 交易
+          直接上傳任何銀行 / 信用卡 CSV（自動識別日期 / 商戶 / 金額欄位及編碼），自動對數並用 AI 分類
         </p>
       </div>
 
@@ -166,41 +121,25 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
         </div>
       )}
 
-      {/* Upload & Profile Selection */}
+      {/* Upload (Zero-Config Auto-Detect by Default) */}
       <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">CSV 格式設定 (Profile)</label>
-            <select
-              value={profileId}
-              onChange={(e) => setProfileId(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
-            >
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.payment_method || p.currency})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">上傳 CSV 檔案</label>
-            <label className="flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-slate-950 border border-dashed border-slate-700 hover:border-emerald-500 text-sm text-slate-300 cursor-pointer">
-              <Upload className="w-4 h-4 text-emerald-400" />
-              <span className="truncate">{file ? file.name : '揀選 .csv 檔案'}</span>
-              <input
-                type="file"
-                accept=".csv,text/csv"
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
-                className="hidden"
-              />
-            </label>
-          </div>
+        <div>
+          <label className="block text-xs text-slate-400 mb-1.5">上傳 CSV 檔案（自動識別欄位，唔使揀銀行格式）</label>
+          <label className="flex items-center justify-center gap-2 px-4 py-4 rounded-xl bg-slate-950 border border-dashed border-slate-700 hover:border-emerald-500 text-sm text-slate-300 cursor-pointer transition">
+            <Upload className="w-4 h-4 text-emerald-400" />
+            <span className="truncate">{file ? file.name : '點擊揀選 .csv 檔案'}</span>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(e) => setFile(e.target.files?.[0] || null)}
+              className="hidden"
+            />
+          </label>
         </div>
 
         {!file && (
           <div>
-            <label className="block text-xs text-slate-400 mb-1">或者直接貼上 CSV 內容測試</label>
+            <label className="block text-xs text-slate-400 mb-1">或者直接貼上 CSV 內容</label>
             <textarea
               rows={3}
               placeholder="Date,Merchant,Amount&#10;2026-12-01,Starbucks,45.00"
@@ -232,66 +171,52 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
             )}
             <button
               type="button"
-              disabled={detecting || (!file && !csvText.trim())}
-              onClick={handleAutoDetect}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500/20 border border-sky-500/30 text-sky-300 font-semibold text-xs hover:bg-sky-500/30 disabled:opacity-50"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {detecting ? '偵測中...' : t('csv.autoDetect')}
-            </button>
-            <button
-              type="button"
               disabled={loading || (!file && !csvText.trim())}
               onClick={handlePreview}
               className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 disabled:opacity-50"
             >
-              <FileSpreadsheet className="w-4 h-4" />
-              {loading ? '分析中...' : '預覽對數'}
+              <Sparkles className="w-4 h-4" />
+              {loading ? '自動識別及分析中...' : '自動識別並預覽對數'}
             </button>
           </div>
         </div>
 
-        {detected && (
-          <div className="p-3.5 rounded-xl bg-slate-950 border border-sky-500/30 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-sky-300">
-                ✨ 自動偵測結果（編碼：{detected.detected_encoding} · 分隔符：{detected.profile.delimiter === '\t' ? 'TAB' : detected.profile.delimiter}
-                {detected.used_llm ? ' · AI 輔助' : ''}）
-              </div>
-              <button
-                type="button"
-                onClick={() => setDetected(null)}
-                className="text-[11px] text-slate-400 hover:text-white"
+        {profiles.length > 0 && (
+          <details className="group pt-2 border-t border-slate-800/80">
+            <summary className="cursor-pointer list-none flex items-center justify-between text-[11px] text-slate-400 hover:text-slate-200">
+              <span>進階：手動指定已儲存欄位範本（目前：{profileId === 'auto' ? '✨ 自動識別' : profiles.find((p) => p.id === profileId)?.name || profileId}）</span>
+              <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="mt-2">
+              <select
+                value={profileId}
+                onChange={(e) => setProfileId(e.target.value)}
+                className="w-full sm:w-80 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
               >
-                關閉
-              </button>
+                <option value="auto">✨ 自動識別欄位（預設推薦）</option>
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.payment_method || p.currency})
+                  </option>
+                ))}
+              </select>
             </div>
-            <div className="text-xs text-slate-300 grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <div>日期欄：<span className="font-mono text-white">{detected.profile.date_column}</span></div>
-              <div>商戶欄：<span className="font-mono text-white">{detected.profile.merchant_column}</span></div>
-              <div>金額欄：<span className="font-mono text-white">{detected.profile.amount_column}</span></div>
-              <div>正負號：<span className="font-mono text-white">{detected.profile.sign_mode}</span></div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={detectName}
-                onChange={(e) => setDetectName(e.target.value)}
-                placeholder="新 Profile 名稱"
-                className="flex-1 min-w-44 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
-              />
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleSaveDetectedAndPreview}
-                className="px-3.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
-              >
-                存成新 Profile 並預覽
-              </button>
-            </div>
-          </div>
+          </details>
         )}
       </div>
+
+      {preview?.detected_profile && (
+        <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 text-xs text-sky-200 flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span className="font-semibold flex items-center gap-1">
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            已自動對應欄位{preview.used_llm_detect ? ' (AI 輔助)' : ''}：
+          </span>
+          <span>日期 <code className="text-white">{preview.detected_profile.date_column}</code></span>
+          <span>商戶 <code className="text-white">{preview.detected_profile.merchant_column}</code></span>
+          <span>金額 <code className="text-white">{preview.detected_profile.amount_column}</code></span>
+          <span>編碼 <code className="text-white">{preview.detected_encoding}</code></span>
+        </div>
+      )}
 
       {/* Preview Results */}
       {preview && (
@@ -349,7 +274,13 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
                                   : 'bg-slate-800 text-slate-400'
                           }`}
                         >
-                          {r.status}
+                          {r.status === 'new'
+                            ? '新交易'
+                            : r.status === 'reconciled'
+                              ? '已對數'
+                              : r.status === 'possible_duplicate'
+                                ? '疑似重覆'
+                                : '已略過'}
                         </span>
                         <span className="text-sm font-semibold text-white truncate">
                           {r.merchant || '(無商戶名)'}

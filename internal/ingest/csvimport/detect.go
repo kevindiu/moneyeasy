@@ -157,10 +157,10 @@ func DetectProfile(
 				}
 				sampleBuf.WriteString(fmt.Sprintf("Row %d: %s\n", i, strings.Join(r, " | ")))
 			}
-			sys := `You are a CSV schema detector for a personal finance app.
-Given the first few rows of a bank/card CSV, return ONLY valid JSON:
-{"date_column": string, "merchant_column": string, "amount_column": string, "type_column": string, "sign_mode": "positive_expense"|"negative_expense"}
-Use exact header names if a header row exists, otherwise 0-based column index strings like "0", "1", "2".`
+			sys := strings.TrimSpace(llmCfg.CSVDetectSystemPrompt)
+			if sys == "" {
+				sys = llm.DefaultCSVDetectSystemPrompt
+			}
 			if rawOut, err := provider.CompleteText(ctx, sys, sampleBuf.String()); err == nil {
 				cleaned := strings.TrimSpace(rawOut)
 				if start := strings.Index(cleaned, "{"); start >= 0 {

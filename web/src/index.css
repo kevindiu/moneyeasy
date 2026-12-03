@@ -3,6 +3,26 @@
 @layer base {
   html, body {
     overscroll-behavior-y: contain;
+    color-scheme: dark;
+  }
+
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  select,
+  textarea {
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
+  select:focus,
+  textarea:focus {
+    outline: none;
+    border-color: rgb(16 185 129 / 0.85);
+    box-shadow: 0 0 0 2px rgb(16 185 129 / 0.2);
   }
 }
 

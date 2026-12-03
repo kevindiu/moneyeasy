@@ -229,6 +229,7 @@ func (s *Store) seedDefaults(ctx context.Context) error {
 		ExtractionSystemPrompt:    llm.DefaultExtractionSystemPrompt,
 		ReportSystemPrompt:        llm.DefaultReportSystemPrompt,
 		CSVCategorizeSystemPrompt: llm.DefaultCSVCategorizeSystemPrompt,
+		CSVDetectSystemPrompt:     llm.DefaultCSVDetectSystemPrompt,
 	}); err != nil {
 		return err
 	}

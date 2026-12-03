@@ -240,6 +240,7 @@ export const api = {
       extraction_system_prompt: string;
       report_system_prompt: string;
       csv_categorize_system_prompt: string;
+      csv_detect_system_prompt: string;
     }>('/settings/llm/defaults'),
 
   listCategories: () => request<Category[]>('/categories'),

@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Download, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Download, RotateCcw, Search, Upload } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type { Category, Transaction, TxType } from '../types';
@@ -10,6 +10,7 @@ interface TransactionsPageProps {
   categories: Category[];
   defaultCurrency?: string;
   onEditTx: (tx: Transaction) => void;
+  onOpenCSVImport?: () => void;
 }
 
 export const TransactionsPage: React.FC<TransactionsPageProps> = ({
@@ -17,6 +18,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   categories,
   defaultCurrency = 'USD',
   onEditTx,
+  onOpenCSVImport,
 }) => {
   const { t } = useI18n();
   const [txs, setTxs] = useState<Transaction[]>([]);
@@ -44,12 +46,54 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     };
   }, [month, categoryId, source, txType, tag, query, refreshKey]);
 
-  const netSpend = txs.reduce((sum, t) => {
-    if (t.tx_type === 'income' || t.tx_type === 'transfer') return sum;
-    return t.tx_type === 'refund' ? sum - t.amount : sum + t.amount;
+  const netSpend = txs.reduce((sum, tx) => {
+    if (tx.tx_type === 'income' || tx.tx_type === 'transfer') return sum;
+    return tx.tx_type === 'refund' ? sum - tx.amount : sum + tx.amount;
   }, 0);
-  const incomeTotal = txs.reduce((sum, t) => (t.tx_type === 'income' ? sum + t.amount : sum), 0);
+  const incomeTotal = txs.reduce((sum, tx) => (tx.tx_type === 'income' ? sum + tx.amount : sum), 0);
   const displayCurrency = txs[0]?.currency || defaultCurrency || 'USD';
+  const hasFilters = Boolean(query || tag || month || categoryId || source || txType);
+
+  const clearFilters = () => {
+    setQuery('');
+    setTag('');
+    setMonth('');
+    setCategoryId('');
+    setSource('');
+    setTxType('');
+  };
+
+  const groupedByDate = useMemo(() => {
+    const groups: Array<{ dateKey: string; label: string; dayNetSpend: number; items: Transaction[] }> = [];
+    const map = new Map<string, { dateKey: string; label: string; dayNetSpend: number; items: Transaction[] }>();
+    for (const tx of txs) {
+      const dt = new Date(tx.occurred_at);
+      const y = dt.getFullYear();
+      const m = String(dt.getMonth() + 1).padStart(2, '0');
+      const d = String(dt.getDate()).padStart(2, '0');
+      const dateKey = Number.isNaN(dt.getTime()) ? 'unknown' : `${y}-${m}-${d}`;
+      let g = map.get(dateKey);
+      if (!g) {
+        const label =
+          dateKey === 'unknown'
+            ? '未知日期'
+            : dt.toLocaleDateString(undefined, {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+                weekday: 'short',
+              });
+        g = { dateKey, label, dayNetSpend: 0, items: [] };
+        map.set(dateKey, g);
+        groups.push(g);
+      }
+      g.items.push(tx);
+      if (tx.tx_type !== 'income' && tx.tx_type !== 'transfer') {
+        g.dayNetSpend += tx.tx_type === 'refund' ? -tx.amount : tx.amount;
+      }
+    }
+    return groups;
+  }, [txs]);
 
   return (
     <div className="space-y-4">
@@ -60,6 +104,15 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
             {txs.length} 筆 · 淨支出 {formatMoney(netSpend, displayCurrency)}
             {incomeTotal > 0 ? ` · 收入 ${formatMoney(incomeTotal, displayCurrency)}` : ''}
           </span>
+          {onOpenCSVImport && (
+            <button
+              type="button"
+              onClick={onOpenCSVImport}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-sky-300 border border-slate-700"
+            >
+              <Upload className="w-3.5 h-3.5" /> {t('tx.importCsv')}
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -96,7 +149,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
           onChange={(e) => setCategoryId(e.target.value)}
           className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
         >
-          <option value="">全部分類</option>
+          <option value="">{t('tx.allCategories')}</option>
           {categories.map((c) => (
             <option key={c.id} value={c.id}>
               {c.icon} {c.name}
@@ -115,11 +168,13 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
             onChange={(e) => setSource(e.target.value)}
             className="px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
           >
-            <option value="">全部來源</option>
+            <option value="">{t('tx.allSources')}</option>
             <option value="manual">Manual</option>
             <option value="push">Push</option>
             <option value="email">Email</option>
             <option value="csv">CSV</option>
+            <option value="recurring">Recurring</option>
+            <option value="telegram">Telegram</option>
           </select>
         </div>
         <select
@@ -127,87 +182,121 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
           onChange={(e) => setTxType(e.target.value as '' | TxType)}
           className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
         >
-          <option value="">全部類型</option>
-          <option value="expense">支出</option>
-          <option value="income">收入</option>
-          <option value="refund">退款</option>
-          <option value="transfer">轉帳</option>
+          <option value="">{t('tx.allTypes')}</option>
+          <option value="expense">{t('tx.type.expense')}</option>
+          <option value="income">{t('tx.type.income')}</option>
+          <option value="refund">{t('tx.type.refund')}</option>
+          <option value="transfer">{t('tx.type.transfer')}</option>
         </select>
       </div>
 
-      {/* List */}
-      <div className="rounded-2xl bg-slate-900 border border-slate-800 divide-y divide-slate-800/80">
-        {loading ? (
-          <div className="p-8 text-center text-sm text-slate-500">載入中...</div>
-        ) : txs.length === 0 ? (
-          <div className="p-8 text-center text-sm text-slate-500">暫無符合條件嘅交易紀錄</div>
-        ) : (
-          txs.map((tx) => {
-            const meta = getTxTypeMeta(tx.tx_type);
-            return (
-              <button
-                key={tx.id}
-                onClick={() => onEditTx(tx)}
-                className="w-full p-3.5 flex items-center justify-between text-left hover:bg-slate-800/40 transition first:rounded-t-2xl last:rounded-b-2xl"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-slate-800 flex items-center justify-center text-lg shrink-0">
-                    {tx.category_icon || '📦'}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-sm font-semibold text-white truncate">
-                      <span className="truncate">{tx.merchant || tx.category_name || '未命名'}</span>
-                      {tx.tx_type && tx.tx_type !== 'expense' && (
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${meta.badgeClass}`}>
-                          {meta.label}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
-                      <span>
-                        {new Date(tx.occurred_at).toLocaleString(undefined, {
-                          year: 'numeric',
-                          month: '2-digit',
-                          day: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                      {tx.category_name && <span>· {tx.category_name}</span>}
-                      {tx.payment_method && <span>· {tx.payment_method}</span>}
-                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] uppercase text-slate-300">
-                        {tx.source}
-                      </span>
-                      {tx.is_reconciled && (
-                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/15 text-[10px] text-sky-300">
-                          <CheckCircle2 className="w-2.5 h-2.5" /> 已對數
-                        </span>
-                      )}
-                      {(tx.tags || []).map((tg) => (
-                        <span
-                          key={tg}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setTag(tg);
-                          }}
-                          className="px-1.5 py-0.5 rounded bg-purple-500/15 text-[10px] text-purple-300 hover:bg-purple-500/25"
-                        >
-                          #{tg}
-                        </span>
-                      ))}
-                      {tx.note && <span className="text-slate-500 truncate max-w-44">({tx.note})</span>}
-                    </div>
-                  </div>
-                </div>
-                <div className={`text-base font-bold tabular-nums pl-3 ${meta.amountClass}`}>
-                  {meta.prefix}
-                  {formatMoney(tx.amount, tx.currency)}
-                </div>
-              </button>
-            );
-          })
-        )}
-      </div>
+      {hasFilters && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300 hover:text-emerald-300 hover:border-emerald-500/40 transition"
+          >
+            <RotateCcw className="w-3 h-3" />
+            {t('tx.clearFilters')}
+          </button>
+        </div>
+      )}
+
+      {/* List grouped by date */}
+      {loading ? (
+        <div className="p-8 text-center text-sm text-slate-500 rounded-2xl bg-slate-900 border border-slate-800">
+          載入中...
+        </div>
+      ) : txs.length === 0 ? (
+        <div className="p-8 text-center text-sm text-slate-500 rounded-2xl bg-slate-900 border border-slate-800">
+          暫無符合條件嘅交易紀錄
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {groupedByDate.map((group) => (
+            <div
+              key={group.dateKey}
+              className="rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden"
+            >
+              <div className="px-3.5 py-2 bg-slate-950/60 border-b border-slate-800/80 flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-300">{group.label}</span>
+                <span className="text-slate-400 tabular-nums">
+                  {group.items.length} 筆
+                  {group.dayNetSpend !== 0 && (
+                    <span className="ml-2 text-slate-300 font-medium">
+                      {formatMoney(group.dayNetSpend, displayCurrency)}
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="divide-y divide-slate-800/80">
+                {group.items.map((tx) => {
+                  const meta = getTxTypeMeta(tx.tx_type);
+                  return (
+                    <button
+                      key={tx.id}
+                      onClick={() => onEditTx(tx)}
+                      className="w-full p-3.5 flex items-center justify-between text-left hover:bg-slate-800/40 transition"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-slate-800 flex items-center justify-center text-lg shrink-0">
+                          {tx.category_icon || '📦'}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-sm font-semibold text-white truncate">
+                            <span className="truncate">{tx.merchant || tx.category_name || '未命名'}</span>
+                            {tx.tx_type && tx.tx_type !== 'expense' && (
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${meta.badgeClass}`}>
+                                {meta.label}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                            <span>
+                              {new Date(tx.occurred_at).toLocaleTimeString(undefined, {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                            {tx.category_name && <span>· {tx.category_name}</span>}
+                            {tx.payment_method && <span>· {tx.payment_method}</span>}
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] uppercase text-slate-300">
+                              {tx.source}
+                            </span>
+                            {tx.is_reconciled && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/15 text-[10px] text-sky-300">
+                                <CheckCircle2 className="w-2.5 h-2.5" /> 已對數
+                              </span>
+                            )}
+                            {(tx.tags || []).map((tg) => (
+                              <span
+                                key={tg}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setTag(tg);
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-purple-500/15 text-[10px] text-purple-300 hover:bg-purple-500/25"
+                              >
+                                #{tg}
+                              </span>
+                            ))}
+                            {tx.note && <span className="text-slate-500 truncate max-w-44">({tx.note})</span>}
+                          </div>
+                        </div>
+                      </div>
+                      <div className={`text-base font-bold tabular-nums pl-3 ${meta.amountClass}`}>
+                        {meta.prefix}
+                        {formatMoney(tx.amount, tx.currency)}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

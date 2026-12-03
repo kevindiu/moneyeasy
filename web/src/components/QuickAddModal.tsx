@@ -253,10 +253,13 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             </div>
           </div>
 
-          {/* Amount + Currency */}
-          <div className="flex gap-2">
-            <div className="flex-1">
-              <label className="block text-xs font-medium text-slate-400 mb-1">金額 *</label>
+          {/* Amount (single-currency focused with inline currency badge) */}
+          <div>
+            <label className="block text-xs font-medium text-slate-400 mb-1">金額 *</label>
+            <div className="relative flex items-center">
+              <span className="absolute left-3.5 px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-300 select-none">
+                {currency || defaultCurrency || 'USD'}
+              </span>
               <input
                 type="number"
                 inputMode="decimal"
@@ -265,16 +268,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 placeholder="0"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-2xl font-bold text-emerald-400 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-            <div className="w-24">
-              <label className="block text-xs font-medium text-slate-400 mb-1">貨幣</label>
-              <input
-                type="text"
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value.toUpperCase())}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-base font-semibold text-center text-white focus:outline-none focus:border-emerald-500"
+                className="w-full pl-18 pr-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-2xl font-bold text-emerald-400 tabular-nums focus:outline-none focus:border-emerald-500"
               />
             </div>
           </div>

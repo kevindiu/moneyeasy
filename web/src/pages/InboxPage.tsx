@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Ban, CheckCircle2, ChevronDown, ChevronUp, PlusCircle, Send, Trash2 } from 'lucide-react';
 import { api } from '../api/client';
+import { useI18n } from '../i18n';
 import type { Category, RawEvent, RawEventStatus } from '../types';
 import type { QuickAddInitialData } from '../components/QuickAddModal';
 
@@ -27,15 +28,32 @@ function statusBadge(status: RawEventStatus) {
     case 'recorded':
       return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
     case 'reconciled':
-      return 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30';
+      return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
     case 'skipped':
       return 'bg-slate-700/60 text-slate-300 border-slate-600';
     case 'duplicate':
-      return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
+      return 'bg-purple-500/15 text-purple-300 border-purple-500/30';
     case 'needs_review':
       return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
     default:
       return 'bg-slate-800 text-slate-400 border-slate-700';
+  }
+}
+
+function statusLabel(status: RawEventStatus): string {
+  switch (status) {
+    case 'recorded':
+      return '已記帳';
+    case 'reconciled':
+      return '已對數';
+    case 'skipped':
+      return '已略過';
+    case 'duplicate':
+      return '重覆';
+    case 'needs_review':
+      return '待確認';
+    default:
+      return '處理中';
   }
 }
 
@@ -47,10 +65,14 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   onRescueEvent,
   onRefresh,
 }) => {
+  const { t } = useI18n();
   const [statusFilter, setStatusFilter] = useState<'' | RawEventStatus>('');
   const [events, setEvents] = useState<RawEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [blacklistEvId, setBlacklistEvId] = useState<string | null>(null);
+  const [blacklistKeyword, setBlacklistKeyword] = useState('');
+  const [notice, setNotice] = useState('');
 
   // Simulator state (Push + Email)
   const [showSim, setShowSim] = useState(false);
@@ -105,20 +127,28 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     }
   };
 
-  const handleQuickBlacklist = async (ev: RawEvent) => {
-    const keyword = window.prompt('輸入要加入黑名單嘅關鍵字（以後命中即自動 Skip）：', ev.app_name || '');
-    if (!keyword || !keyword.trim()) return;
+  const openInlineBlacklist = (ev: RawEvent) => {
+    setBlacklistEvId(ev.id);
+    setBlacklistKeyword(ev.app_name || '');
+  };
+
+  const submitInlineBlacklist = async (ev: RawEvent) => {
+    const kw = blacklistKeyword.trim();
+    if (!kw) return;
     await api.createRule({
-      name: `快速黑名單: ${keyword.trim()}`,
+      name: `快速黑名單: ${kw}`,
       scope: ev.source === 'email' ? 'email' : ev.source === 'push' ? 'push' : 'all',
       rule_type: 'keyword_blacklist',
-      pattern: keyword.trim(),
+      pattern: kw,
       match_type: 'contains',
       priority: 15,
       enabled: true,
       action: { reason: '從 Inbox 一鍵加入黑名單' },
     });
-    setSimMsg(`✅ 已將「${keyword.trim()}」加入關鍵字黑名單`);
+    setBlacklistEvId(null);
+    setBlacklistKeyword('');
+    setNotice(`✅ 已將「${kw}」加入關鍵字黑名單`);
+    setTimeout(() => setNotice(''), 3000);
   };
 
   const handleRescueClick = (ev: RawEvent) => {
@@ -163,8 +193,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-xl font-bold text-white">Event Inbox</h1>
-          <p className="text-xs text-slate-400">檢視所有 Push/Email 原始通知、被 Skip 理由，並可一鍵補記</p>
+          <h1 className="text-xl font-bold text-white">{t('inbox.title')}</h1>
+          <p className="text-xs text-slate-400">{t('inbox.subtitle')}</p>
         </div>
         <button
           onClick={() => setShowSim((v) => !v)}
@@ -174,6 +204,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           測試 Push / Email 模擬器
         </button>
       </div>
+
+      {notice && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-medium">
+          {notice}
+        </div>
+      )}
 
       {/* Simulator Drawer */}
       {showSim && (
@@ -325,7 +361,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       <span
                         className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${statusBadge(ev.status)}`}
                       >
-                        {ev.status}
+                        {statusLabel(ev.status)}
                       </span>
                       <span className="text-xs font-semibold text-slate-200">
                         {ev.app_name || ev.source}
@@ -362,7 +398,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     )}
                     <button
                       title="加入關鍵字黑名單"
-                      onClick={() => handleQuickBlacklist(ev)}
+                      onClick={() => openInlineBlacklist(ev)}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-amber-300 hover:bg-slate-800"
                     >
                       <Ban className="w-4 h-4" />
@@ -381,6 +417,38 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {blacklistEvId === ev.id && (
+                  <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={blacklistKeyword}
+                      onChange={(e) => setBlacklistKeyword(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          submitInlineBlacklist(ev);
+                        }
+                      }}
+                      placeholder="輸入要自動略過嘅關鍵字..."
+                      className="flex-1 min-w-40 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => submitInlineBlacklist(ev)}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-semibold text-xs hover:bg-amber-400"
+                    >
+                      加入黑名單
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBlacklistEvId(null)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs hover:bg-slate-700"
+                    >
+                      取消
+                    </button>
+                  </div>
+                )}
 
                 {isOpen && (
                   <div className="pt-2 border-t border-slate-800 space-y-2 text-xs">

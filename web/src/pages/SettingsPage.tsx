@@ -2,9 +2,15 @@ import React, { useEffect, useState } from 'react';
 import {
   Bell,
   Bot,
+  CalendarClock,
+  ChevronDown,
   Copy,
   Download,
+  FileSpreadsheet,
+  Filter,
+  GitMerge,
   Globe,
+  HardDrive,
   Mail,
   Pencil,
   Play,
@@ -13,6 +19,9 @@ import {
   Repeat,
   RotateCcw,
   Sliders,
+  Smartphone,
+  Sparkles,
+  Tags,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -42,7 +51,20 @@ interface SettingsPageProps {
   onRefreshAll: () => void;
 }
 
-type SettingsTab = 'general' | 'automation' | 'sources' | 'llm' | 'notify';
+type SettingsTab =
+  | 'general'
+  | 'categories'
+  | 'recurring'
+  | 'push'
+  | 'email'
+  | 'csv'
+  | 'rules'
+  | 'dedup'
+  | 'llm'
+  | 'prompts'
+  | 'notify'
+  | 'reports'
+  | 'backup';
 
 const ALL_EVENTS = [
   { id: 'expense.recorded', label: '記帳成功 (Recorded)' },
@@ -73,6 +95,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [newCatIcon, setNewCatIcon] = useState('🏷️');
   const [newCatColor, setNewCatColor] = useState('#10b981');
   const [newCatBudget, setNewCatBudget] = useState('');
+  const [editingBudgetCatId, setEditingBudgetCatId] = useState<string | null>(null);
+  const [editingBudgetVal, setEditingBudgetVal] = useState('');
 
   // LLM
   const [llm, setLLM] = useState(settings.llm);
@@ -294,12 +318,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     flash('✅ 已新增分類');
   };
 
-  const editCategoryBudget = async (c: Category) => {
-    const val = window.prompt(`設定「${c.name}」每月預算金額（0 代表不設上限）：`, String(c.budget_monthly || 0));
-    if (val === null) return;
-    const budget = Number(val);
+  const startEditCategoryBudget = (c: Category) => {
+    setEditingBudgetCatId(c.id);
+    setEditingBudgetVal(String(c.budget_monthly || 0));
+  };
+
+  const saveCategoryBudget = async (c: Category) => {
+    const budget = Number(editingBudgetVal);
     if (Number.isNaN(budget) || budget < 0) return;
     await api.updateCategory(c.id, { ...c, budget_monthly: budget });
+    setEditingBudgetCatId(null);
     onRefreshAll();
     flash('✅ 已更新分類預算');
   };
@@ -330,6 +358,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
+  const savePrompts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await api.updateLLMSettings(llm);
+    onRefreshAll();
+    flash('✅ 已儲存 AI Prompt 設定');
+  };
+
   const resetLLMPrompts = async () => {
     try {
       const defaults = await api.getLLMDefaults();
@@ -338,8 +373,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         extraction_system_prompt: defaults.extraction_system_prompt,
         report_system_prompt: defaults.report_system_prompt,
         csv_categorize_system_prompt: defaults.csv_categorize_system_prompt,
+        csv_detect_system_prompt: defaults.csv_detect_system_prompt,
       });
-      flash('↩️ 已載入預設系統 Prompt（記得按「儲存 LLM 設定」）');
+      flash('↩️ 已載入預設系統 Prompt（記得按「儲存 Prompt 設定」）');
     } catch (err) {
       flash(`❌ 讀取預設 Prompt 失敗: ${(err as Error).message}`);
     }
@@ -790,63 +826,143 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const pushEndpoint = `${window.location.origin}/api/v1/ingest/push`;
 
+  const navGroups: Array<{
+    groupLabel: string;
+    items: Array<{ id: SettingsTab; label: string; icon: React.ComponentType<{ className?: string }> }>;
+  }> = [
+    {
+      groupLabel: t('settings.group.basic'),
+      items: [
+        { id: 'general', label: t('settings.tab.general'), icon: Sliders },
+        { id: 'categories', label: t('settings.tab.categories'), icon: Tags },
+        { id: 'recurring', label: t('settings.tab.recurring'), icon: Repeat },
+      ],
+    },
+    {
+      groupLabel: t('settings.group.ingest'),
+      items: [
+        { id: 'push', label: t('settings.tab.push'), icon: Smartphone },
+        { id: 'email', label: t('settings.tab.email'), icon: Mail },
+        { id: 'csv', label: t('settings.tab.csv'), icon: FileSpreadsheet },
+      ],
+    },
+    {
+      groupLabel: t('settings.group.automation'),
+      items: [
+        { id: 'rules', label: t('settings.tab.rules'), icon: Filter },
+        { id: 'dedup', label: t('settings.tab.dedup'), icon: GitMerge },
+        { id: 'llm', label: t('settings.tab.llm'), icon: Bot },
+        { id: 'prompts', label: t('settings.tab.prompts'), icon: Sparkles },
+      ],
+    },
+    {
+      groupLabel: t('settings.group.system'),
+      items: [
+        { id: 'notify', label: t('settings.tab.notify'), icon: Bell },
+        { id: 'reports', label: t('settings.tab.reports'), icon: CalendarClock },
+        { id: 'backup', label: t('settings.tab.backup'), icon: HardDrive },
+      ],
+    },
+  ];
+
+  const activeNavItem = navGroups.flatMap((g) => g.items).find((i) => i.id === tab);
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
+      {/* Page Header */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <h1 className="text-xl font-bold text-white">{t('settings.title')}</h1>
           {appVersion && (
-            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-800/90 text-slate-300 border border-slate-700/80">
               {appVersion}
             </span>
           )}
         </div>
-        {msg && (
-          <span className="text-xs px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-            {msg}
-          </span>
-        )}
       </div>
 
-      {/* Sub-navigation (5 clean groups) */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {[
-          { id: 'general', label: t('settings.tab.general'), icon: Sliders },
-          { id: 'automation', label: t('settings.tab.automation'), icon: Repeat },
-          { id: 'sources', label: t('settings.tab.sources'), icon: Mail },
-          { id: 'llm', label: t('settings.tab.llm'), icon: Bot },
-          { id: 'notify', label: t('settings.tab.notify'), icon: Bell },
-        ].map((item) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => setTab(item.id as SettingsTab)}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium whitespace-nowrap border transition ${
-                active
-                  ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
-                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {item.label}
-            </button>
-          );
-        })}
+      {/* Floating Toast */}
+      {msg && (
+        <div className="fixed bottom-20 md:bottom-6 right-4 z-50 max-w-sm px-4 py-2.5 rounded-xl bg-slate-900/95 backdrop-blur-md text-emerald-300 border border-emerald-500/40 shadow-xl shadow-black/40 text-xs font-medium">
+          {msg}
+        </div>
+      )}
+
+      {/* Mobile Section Selector */}
+      <div className="lg:hidden">
+        <select
+          aria-label={t('settings.title')}
+          value={tab}
+          onChange={(e) => setTab(e.target.value as SettingsTab)}
+          className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm font-medium text-white focus:outline-none focus:border-emerald-500"
+        >
+          {navGroups.map((g) => (
+            <optgroup key={g.groupLabel} label={g.groupLabel}>
+              {g.items.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
       </div>
 
-      {/* 1. General & Categories */}
+      {/* 2-Column Grouped Settings Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-[220px_1fr] gap-6 items-start">
+        {/* Desktop Vertical Grouped Sidebar */}
+        <aside className="hidden lg:block sticky top-6 space-y-5 p-3 rounded-2xl bg-slate-900/70 border border-slate-800/90">
+          {navGroups.map((group) => (
+            <div key={group.groupLabel} className="space-y-1">
+              <div className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                {group.groupLabel}
+              </div>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-left transition ${
+                      active
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                        : 'text-slate-400 hover:text-white hover:bg-slate-800/60 border border-transparent'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </aside>
+
+        {/* Active Settings Content Panel */}
+        <div className="min-w-0 space-y-4">
+          {activeNavItem && (
+            <div className="hidden lg:flex items-center gap-2 pb-1 border-b border-slate-800/80">
+              <activeNavItem.icon className="w-4 h-4 text-emerald-400" />
+              <h2 className="text-base font-semibold text-white">{activeNavItem.label}</h2>
+            </div>
+          )}
+
+      {/* 1. General & Currency */}
       {tab === 'general' && (
         <div className="space-y-4">
           {presets.length > 0 && (
-            <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+            <details className="group p-4 rounded-2xl bg-slate-900 border border-slate-800">
               <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Globe className="w-4 h-4 text-emerald-400" />
                   <h2 className="text-sm font-semibold text-white">地區預設包 (Region Presets)</h2>
                 </div>
-                <span className="text-[11px] text-slate-400">點擊展開 · 一鍵切換貨幣 / 時區 / 付款方式</span>
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <span>一鍵切換貨幣 / 時區 / 付款方式</span>
+                  <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" />
+                </div>
               </summary>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3">
                 {presets.map((p) => {
@@ -931,14 +1047,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
+              className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 transition"
             >
               儲存基本設定
             </button>
           </form>
+        </div>
+      )}
 
+      {/* 1b. Categories & Budgets */}
+      {tab === 'categories' && (
+        <div className="space-y-4">
           <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-            <h2 className="text-sm font-semibold text-white">支出分類管理</h2>
+            <h2 className="text-sm font-semibold text-white">支出分類與每月預算</h2>
             <form onSubmit={addCategory} className="flex flex-wrap gap-2">
               <input
                 type="text"
@@ -978,61 +1099,102 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               {categories.map((c) => (
                 <div
                   key={c.id}
-                  className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-950 border border-slate-800"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 space-y-2"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span>{c.icon}</span>
-                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
-                    <span className="text-sm text-slate-200 truncate">{c.name}</span>
-                    {c.budget_monthly > 0 && (
-                      <span className="text-[11px] text-slate-400">
-                        (預算 {c.budget_monthly.toLocaleString()})
-                      </span>
-                    )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span>{c.icon}</span>
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
+                      <span className="text-sm text-slate-200 truncate">{c.name}</span>
+                      {c.budget_monthly > 0 && editingBudgetCatId !== c.id && (
+                        <span className="text-[11px] text-slate-400">
+                          (預算 {c.budget_monthly.toLocaleString()})
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => startEditCategoryBudget(c)}
+                        className="px-2 py-0.5 rounded text-[11px] bg-slate-800 text-slate-300 hover:text-white"
+                      >
+                        預算
+                      </button>
+                      <button
+                        onClick={() => removeCategory(c.id)}
+                        className="p-1 text-slate-500 hover:text-red-400"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => editCategoryBudget(c)}
-                      className="px-2 py-0.5 rounded text-[11px] bg-slate-800 text-slate-300 hover:text-white"
-                    >
-                      預算
-                    </button>
-                    <button
-                      onClick={() => removeCategory(c.id)}
-                      className="p-1 text-slate-500 hover:text-red-400"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  {editingBudgetCatId === c.id && (
+                    <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800/80">
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={editingBudgetVal}
+                        onChange={(e) => setEditingBudgetVal(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            saveCategoryBudget(c);
+                          }
+                        }}
+                        placeholder="0 = 不設上限"
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => saveCategoryBudget(c)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-[11px] hover:bg-emerald-400"
+                      >
+                        儲存
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingBudgetCatId(null)}
+                        className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] hover:bg-slate-700"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
           </div>
-          <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
-            <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-white">設定及規則備份 (Export / Import JSON)</h2>
-              <span className="text-[11px] text-slate-400">點擊展開</span>
-            </summary>
-            <div className="flex flex-wrap gap-2 mt-3">
-              <button
-                type="button"
-                onClick={handleExport}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white"
-              >
-                <Download className="w-4 h-4" /> 匯出所有設定 JSON
-              </button>
-              <label className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-xs font-medium text-emerald-300 cursor-pointer">
-                <Upload className="w-4 h-4" /> 匯入設定 JSON
-                <input type="file" accept="application/json" onChange={handleImport} className="hidden" />
-              </label>
-            </div>
-          </details>
         </div>
       )}
 
-      {/* 2. Automation: Recurring + Rules + Dedup */}
-      {tab === 'automation' && (
+      {/* Backup & Restore */}
+      {tab === 'backup' && (
+        <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white">設定及規則備份 (Export / Import JSON)</h2>
+            <p className="text-xs text-slate-400 mt-1">
+              匯出或還原所有分類、規則、通知目標、CSV 格式與系統設定（唔包含交易明細，交易明細請到「交易紀錄」匯出 CSV）。
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={handleExport}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white transition"
+            >
+              <Download className="w-4 h-4" /> 匯出所有設定 JSON
+            </button>
+            <label className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-xs font-medium text-emerald-300 cursor-pointer transition">
+              <Upload className="w-4 h-4" /> 匯入設定 JSON
+              <input type="file" accept="application/json" onChange={handleImport} className="hidden" />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* 2. Recurring Rules */}
+      {tab === 'recurring' && (
         <div className="space-y-4">
           <form
             onSubmit={saveRecurring}
@@ -1213,8 +1375,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       )}
 
-      {/* 2b. Rules (inside Automation) */}
-      {tab === 'automation' && (
+      {/* 2b. Filter & Categorize Rules */}
+      {tab === 'rules' && (
         <div className="space-y-4">
           <form
             onSubmit={addRule}
@@ -1338,10 +1500,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </form>
 
           {/* Rule Tester (Dry-Run) */}
-          <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+          <details className="group p-4 rounded-2xl bg-slate-900 border border-slate-800">
             <summary className="cursor-pointer list-none flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">🧪 規則測試器 (Dry-Run)</h3>
-              <span className="text-[11px] text-slate-400">點擊展開 · 模擬通知 / Email，唔會寫入記帳</span>
+              <h3 className="text-sm font-semibold text-white">規則測試器 (Dry-Run)</h3>
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <span>模擬通知 / Email，唔會寫入記帳</span>
+                <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" />
+              </div>
             </summary>
             <div className="space-y-3 mt-3">
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
@@ -1503,14 +1668,46 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Model 名稱</label>
-              <input
-                type="text"
-                value={llm.model}
-                onChange={(e) => setLLM({ ...llm, model: e.target.value })}
-                placeholder="gemini-2.5-flash / gpt-4o-mini"
-                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
-              />
+              <label className="block text-xs text-slate-400 mb-1">Model 模型</label>
+              {(() => {
+                const activeProvider = llmProviders.find((p) => p.id === llm.provider);
+                const presetModels = activeProvider?.models || [];
+                const isCustomModel = presetModels.length > 0 && !presetModels.includes(llm.model);
+                const selectVal = isCustomModel ? '__custom__' : llm.model;
+                return (
+                  <div className="space-y-2">
+                    {presetModels.length > 0 && (
+                      <select
+                        value={selectVal}
+                        onChange={(e) => {
+                          if (e.target.value === '__custom__') {
+                            setLLM({ ...llm, model: '' });
+                          } else {
+                            setLLM({ ...llm, model: e.target.value });
+                          }
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                      >
+                        {presetModels.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                        <option value="__custom__">✏️ 自訂模型名稱 (Custom)...</option>
+                      </select>
+                    )}
+                    {(presetModels.length === 0 || isCustomModel) && (
+                      <input
+                        type="text"
+                        value={llm.model}
+                        onChange={(e) => setLLM({ ...llm, model: e.target.value })}
+                        placeholder="輸入自訂 Model 名稱 (e.g. llama3.2)"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                      />
+                    )}
+                  </div>
+                );
+              })()}
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">API Key（或留空使用環境變數）</label>
@@ -1550,90 +1747,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             />
           </div>
 
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">自訂 Prompt 額外指令（Custom Instructions）</label>
-            <textarea
-              rows={3}
-              value={llm.custom_instructions}
-              onChange={(e) => setLLM({ ...llm, custom_instructions: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
-            />
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-950/60 border border-slate-800/90 text-xs">
+            <span className="text-slate-400">
+              想修改記帳擷取、消費報告、CSV 分類或 CSV 欄位偵測嘅系統 Prompt？
+            </span>
+            <button
+              type="button"
+              onClick={() => setTab('prompts')}
+              className="inline-flex items-center gap-1.5 text-emerald-300 hover:text-emerald-200 font-medium"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              前往 AI Prompt 管理 →
+            </button>
           </div>
 
-          {/* All editable system prompts (collapsible advanced) */}
-          <details className="pt-3 border-t border-slate-800">
-            <summary className="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-white">📝 進階：系統 Prompt 設定（3 個 Prompt 可直接編輯）</h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">點擊展開修改記帳擷取 / 消費報告 / CSV 分類 System Prompt</p>
-              </div>
-              <span className="text-[11px] text-emerald-300">展開 / 收合</span>
-            </summary>
-            <div className="space-y-3 mt-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[11px] text-slate-400">
-                記帳擷取 Prompt 支援佔位符：
-                <code className="text-emerald-300">{'{{default_currency}}'}</code>、
-                <code className="text-emerald-300">{'{{timezone}}'}</code>、
-                <code className="text-emerald-300">{'{{categories}}'}</code>、
-                <code className="text-emerald-300">{'{{payment_methods}}'}</code>、
-                <code className="text-emerald-300">{'{{custom_instructions}}'}</code>
-              </p>
-              <button
-                type="button"
-                onClick={resetLLMPrompts}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-xs hover:bg-slate-700"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                重設為預設 Prompt
-              </button>
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">
-                1. 記帳擷取 System Prompt（Push / Email / 快捷輸入共用）
-              </label>
-              <textarea
-                rows={8}
-                value={llm.extraction_system_prompt || ''}
-                onChange={(e) => setLLM({ ...llm, extraction_system_prompt: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">
-                2. AI 消費報告點評 System Prompt（日報 / 週報 / 月報共用）
-              </label>
-              <textarea
-                rows={4}
-                value={llm.report_system_prompt || ''}
-                onChange={(e) => setLLM({ ...llm, report_system_prompt: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">
-                3. CSV 批次自動分類 System Prompt（CSV 預覽時分類未知商戶）
-              </label>
-              <textarea
-                rows={4}
-                value={llm.csv_categorize_system_prompt || ''}
-                onChange={(e) =>
-                  setLLM({ ...llm, csv_categorize_system_prompt: e.target.value })
-                }
-                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
-              />
-            </div>
-            </div>
-          </details>
-
           {/* LLM Connection Tester */}
-          <details className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
+          <details className="group p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
             <summary className="cursor-pointer list-none flex items-center justify-between text-xs font-semibold text-slate-300">
-              <span>🧪 測試目前畫面設定（無需先儲存）</span>
-              <span className="text-[11px] font-normal text-slate-400">點擊展開</span>
+              <span>測試目前畫面設定（無需先儲存）</span>
+              <ChevronDown className="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180" />
             </summary>
             <div className="space-y-2.5 mt-2.5">
             <div className="flex flex-col sm:flex-row gap-2">
@@ -1687,8 +1819,149 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </form>
       )}
 
-      {/* 3. Ingest Sources: Email / IMAP */}
-      {tab === 'sources' && emailCfg && (
+      {/* 3b. AI Prompt Management (dedicated page) */}
+      {tab === 'prompts' && (
+        <form onSubmit={savePrompts} className="space-y-4">
+          <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-white">AI Prompt 管理</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  集中編輯系統內全部 4 個 AI 任務嘅 System Prompt 同額外指令，修改後即時套用。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={resetLLMPrompts}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-xs hover:bg-slate-700"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                重設全部為預設 Prompt
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                額外自訂指令（Custom Instructions）
+              </label>
+              <p className="text-[11px] text-slate-400 mb-1.5">
+                會透過 <code className="text-emerald-300">{'{{custom_instructions}}'}</code> 自動注入「記帳擷取 Prompt」，適合加入個人規則（例如排除特定通知或指定付款方式）。
+              </p>
+              <textarea
+                rows={3}
+                value={llm.custom_instructions}
+                onChange={(e) => setLLM({ ...llm, custom_instructions: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              />
+            </div>
+          </div>
+
+          {/* Prompt 1: Expense Extraction */}
+          <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-sm font-semibold text-white">
+                1. 記帳擷取 System Prompt
+              </label>
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                Push / Email / 快捷輸入 / Telegram Bot 共用
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              支援佔位符：
+              <code className="text-emerald-300">{'{{default_currency}}'}</code>、
+              <code className="text-emerald-300">{'{{timezone}}'}</code>、
+              <code className="text-emerald-300">{'{{categories}}'}</code>、
+              <code className="text-emerald-300">{'{{payment_methods}}'}</code>、
+              <code className="text-emerald-300">{'{{custom_instructions}}'}</code>
+            </p>
+            <textarea
+              rows={9}
+              value={llm.extraction_system_prompt || ''}
+              onChange={(e) => setLLM({ ...llm, extraction_system_prompt: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
+            />
+          </div>
+
+          {/* Prompt 2: Report Commentary */}
+          <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-sm font-semibold text-white">
+                2. AI 消費報告點評 System Prompt
+              </label>
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                日報 / 週報 / 月報共用
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              控制定時報告嘅 AI 總結語氣、語言同字數限制。
+            </p>
+            <textarea
+              rows={4}
+              value={llm.report_system_prompt || ''}
+              onChange={(e) => setLLM({ ...llm, report_system_prompt: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
+            />
+          </div>
+
+          {/* Prompt 3: CSV Batch Categorization */}
+          <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-sm font-semibold text-white">
+                3. CSV 批次自動分類 System Prompt
+              </label>
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                CSV 預覽時分類未知商戶
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              支援佔位符：<code className="text-emerald-300">{'{{categories}}'}</code>，要求模型回傳 JSON object 對應商戶名至分類名。
+            </p>
+            <textarea
+              rows={4}
+              value={llm.csv_categorize_system_prompt || ''}
+              onChange={(e) =>
+                setLLM({ ...llm, csv_categorize_system_prompt: e.target.value })
+              }
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
+            />
+          </div>
+
+          {/* Prompt 4: CSV Schema Auto-Detection */}
+          <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-sm font-semibold text-white">
+                4. CSV 自動偵測欄位 System Prompt
+              </label>
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                CSV 匯入自動識別欄位用
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              當啟發式規則未能辨認銀行 CSV 標題時，交由 LLM 推斷 <code className="text-emerald-300">date_column</code>、<code className="text-emerald-300">merchant_column</code>、<code className="text-emerald-300">amount_column</code>、<code className="text-emerald-300">type_column</code> 同 <code className="text-emerald-300">sign_mode</code>。
+            </p>
+            <textarea
+              rows={5}
+              value={llm.csv_detect_system_prompt || ''}
+              onChange={(e) =>
+                setLLM({ ...llm, csv_detect_system_prompt: e.target.value })
+              }
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
+            >
+              儲存 Prompt 設定
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Email / IMAP */}
+      {tab === 'email' && emailCfg && (
         <div className="space-y-4">
           <form
             onSubmit={saveEmail}
@@ -1848,14 +2121,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       )}
 
-      {/* CSV Profiles (inside Sources, collapsible) */}
-      {tab === 'sources' && (
-        <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
-          <summary className="cursor-pointer list-none flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-white">📄 自訂 CSV 格式管理 ({csvProfiles.length})</h2>
-            <span className="text-[11px] text-slate-400">點擊展開（平時可用 CSV 匯入頁自動偵測）</span>
-          </summary>
-          <div className="space-y-4 mt-3">
+      {/* CSV Profiles (dedicated tab) */}
+      {tab === 'csv' && (
+        <div className="space-y-4">
+          <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/25 text-xs text-sky-200">
+            💡 喺「CSV 匯入」頁直接上傳任何 CSV 檔案已經會自動識別欄位（日期 / 商戶 / 金額）；只有當你需要固定覆寫特定銀行嘅跳過行數、編碼或付款方式時，先需要喺呢度建立自訂範本。
+          </div>
           <form
             onSubmit={addCSVProfile}
             className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
@@ -2005,18 +2276,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </div>
             ))}
           </div>
-          </div>
-        </details>
+        </div>
       )}
 
-      {/* 4. Dedup (inside Automation, collapsible) */}
-      {tab === 'automation' && (
-        <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
-          <summary className="cursor-pointer list-none flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-white">🔀 跨來源去重偵測設定 (Dedup)</h2>
-            <span className="text-[11px] text-slate-400">點擊展開</span>
-          </summary>
-          <form onSubmit={saveDedup} className="space-y-3.5 mt-3">
+      {/* Dedup (dedicated tab) */}
+      {tab === 'dedup' && (
+        <form
+          onSubmit={saveDedup}
+          className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4"
+        >
+          <h2 className="text-sm font-semibold text-white">跨來源去重偵測參數</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Push / Email 去重時間窗（分鐘）</label>
@@ -2051,16 +2320,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </label>
           <button
             type="submit"
-            className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs"
+            className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition"
           >
             儲存去重設定
           </button>
-          </form>
-        </details>
+        </form>
       )}
 
-      {/* Reports (inside Notify & Reports) */}
-      {tab === 'notify' && (
+      {/* Reports */}
+      {tab === 'reports' && (
         <div className="space-y-4">
           <form onSubmit={saveReports} className="space-y-4">
             {(
@@ -2219,10 +2487,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             })}
 
             {/* Editable Report Message Template */}
-            <details className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+            <details className="group p-4 rounded-2xl bg-slate-900 border border-slate-800">
               <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-white">📝 進階：自訂報告排版模板 (Report Template)</h3>
-                <span className="text-[11px] text-slate-400">點擊展開</span>
+                <h3 className="text-sm font-semibold text-white">進階：自訂報告排版模板 (Report Template)</h3>
+                <ChevronDown className="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180" />
               </summary>
               <div className="space-y-2.5 mt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2520,8 +2788,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       )}
 
-      {/* Push Webhook / Device Automation (inside Sources) */}
-      {tab === 'sources' && (
+      {/* Push Webhook / Device Automation (dedicated tab) */}
+      {tab === 'push' && (
         <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
           <h2 className="text-sm font-semibold text-white">Push Webhook / 裝置自動化設定</h2>
           <div>
@@ -2586,6 +2854,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
         </div>
       )}
+        </div>
+      </div>
     </div>
   );
 };

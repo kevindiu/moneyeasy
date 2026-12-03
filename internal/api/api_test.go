@@ -438,6 +438,15 @@ func TestTransactionTypesAndRegionPresets(t *testing.T) {
 		t.Fatalf("unexpected detected CSV profile: %+v", detRes.Profile)
 	}
 
+	// Verify POST /api/v1/csv/preview works zero-config with profile_id="auto" (or omitted)
+	reqAutoPrev := httptest.NewRequest(http.MethodPost, "/api/v1/csv/preview", bytes.NewBufferString(`{"profile_id":"auto","csv_text":"Transaction Date,Description,Amount\n2026-12-01,Coffee Shop,-8.50\n"}`))
+	reqAutoPrev.Header.Set("Content-Type", "application/json")
+	recAutoPrev := httptest.NewRecorder()
+	handler.ServeHTTP(recAutoPrev, reqAutoPrev)
+	if recAutoPrev.Code != http.StatusOK || !strings.Contains(recAutoPrev.Body.String(), `"Coffee Shop"`) || !strings.Contains(recAutoPrev.Body.String(), `"detected_profile"`) {
+		t.Fatalf("expected auto CSV preview to succeed with detected_profile, got %d %s", recAutoPrev.Code, recAutoPrev.Body.String())
+	}
+
 	// Verify custom report template rendering
 	reqTmplDef := httptest.NewRequest(http.MethodGet, "/api/v1/reports/template/default", nil)
 	recTmplDef := httptest.NewRecorder()

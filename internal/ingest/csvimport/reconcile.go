@@ -63,12 +63,14 @@ type PreviewSummary struct {
 
 // PreviewResponse is returned by POST /api/v1/csv/preview.
 type PreviewResponse struct {
-	ProfileID          string         `json:"profile_id"`
-	ProfileName        string         `json:"profile_name"`
-	DetectedEncoding   string         `json:"detected_encoding"`
-	AICategorizedCount int            `json:"ai_categorized_count"`
-	Summary            PreviewSummary `json:"summary"`
-	Rows               []PreviewRow   `json:"rows"`
+	ProfileID          string             `json:"profile_id"`
+	ProfileName        string             `json:"profile_name"`
+	DetectedEncoding   string             `json:"detected_encoding"`
+	DetectedProfile    *domain.CSVProfile `json:"detected_profile,omitempty"`
+	UsedLLMDetect      bool               `json:"used_llm_detect,omitempty"`
+	AICategorizedCount int                `json:"ai_categorized_count"`
+	Summary            PreviewSummary     `json:"summary"`
+	Rows               []PreviewRow       `json:"rows"`
 }
 
 // CommitRow represents the user's confirmed decision for a single row.
@@ -98,15 +100,37 @@ type CommitResponse struct {
 }
 
 // Preview parses a CSV file, compares rows against existing transactions, and optionally batch-categorizes unknown merchants via LLM.
+// When profileID is empty or "auto", columns, delimiter, encoding, and sign_mode are auto-detected (heuristics + LLM).
 func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []byte, profileID string, useAI bool) (*PreviewResponse, error) {
-	profile, err := store.GetCSVProfile(ctx, profileID)
-	if err != nil {
-		return nil, fmt.Errorf("load csv profile: %w", err)
-	}
 	settings, err := store.GetAllSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
+
+	var profile *domain.CSVProfile
+	var detectedProfile *domain.CSVProfile
+	usedLLMDetect := false
+
+	pid := strings.TrimSpace(profileID)
+	if pid == "" || strings.EqualFold(pid, "auto") {
+		det, err := DetectProfile(ctx, llmFactory, settings.LLM, settings.General.DefaultCurrency, raw)
+		if err != nil {
+			return nil, fmt.Errorf("auto-detect csv columns: %w", err)
+		}
+		p := det.Profile
+		p.ID = "auto"
+		p.Name = "自動偵測 (Auto-Detect)"
+		profile = &p
+		detectedProfile = &p
+		usedLLMDetect = det.UsedLLM
+	} else {
+		p, err := store.GetCSVProfile(ctx, pid)
+		if err != nil {
+			return nil, fmt.Errorf("load csv profile: %w", err)
+		}
+		profile = p
+	}
+
 	rules, err := store.ListRules(ctx)
 	if err != nil {
 		return nil, err
@@ -152,6 +176,8 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 		ProfileID:        profile.ID,
 		ProfileName:      profile.Name,
 		DetectedEncoding: detectedEnc,
+		DetectedProfile:  detectedProfile,
+		UsedLLMDetect:    usedLLMDetect,
 		Rows:             make([]PreviewRow, 0, len(parsed)),
 	}
 
