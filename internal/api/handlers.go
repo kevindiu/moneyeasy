@@ -551,6 +551,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(all.LLM.CSVDetectSystemPrompt) == "" {
 		all.LLM.CSVDetectSystemPrompt = llm.DefaultCSVDetectSystemPrompt
 	}
+	all.Email.NormalizeAccounts()
 	writeJSON(w, http.StatusOK, all)
 }
 
@@ -602,16 +603,61 @@ func (s *Server) handleUpdateSetting(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid json")
 			return
 		}
+		v.NormalizeAccounts()
 		var prev domain.EmailSettings
 		if err := s.store.GetSetting(r.Context(), "email", &prev); err == nil {
-			if v.IMAPPassword == "***" {
-				v.IMAPPassword = prev.IMAPPassword
+			prev.NormalizeAccounts()
+			prevByID := make(map[string]domain.IMAPAccount, len(prev.Accounts))
+			for _, pa := range prev.Accounts {
+				prevByID[pa.ID] = pa
 			}
-			if v.LastUID == 0 {
-				v.LastUID = prev.LastUID
+			for i := range v.Accounts {
+				if pa, ok := prevByID[v.Accounts[i].ID]; ok {
+					if v.Accounts[i].Password == "***" || v.Accounts[i].Password == "" {
+						v.Accounts[i].Password = pa.Password
+					}
+					sameTarget := strings.EqualFold(strings.TrimSpace(v.Accounts[i].Host), strings.TrimSpace(pa.Host)) &&
+						strings.EqualFold(strings.TrimSpace(v.Accounts[i].Username), strings.TrimSpace(pa.Username)) &&
+						strings.TrimSpace(v.Accounts[i].Folder) == strings.TrimSpace(pa.Folder)
+					if sameTarget {
+						if v.Accounts[i].LastUID == 0 {
+							v.Accounts[i].LastUID = pa.LastUID
+						}
+						if v.Accounts[i].UIDValidity == 0 {
+							v.Accounts[i].UIDValidity = pa.UIDValidity
+						}
+						if v.Accounts[i].LastSyncAt == nil {
+							v.Accounts[i].LastSyncAt = pa.LastSyncAt
+						}
+						if v.Accounts[i].LastError == "" {
+							v.Accounts[i].LastError = pa.LastError
+						}
+					} else {
+						v.Accounts[i].LastUID = 0
+						v.Accounts[i].UIDValidity = 0
+					}
+				}
 			}
-			if v.LastSyncAt == nil {
-				v.LastSyncAt = prev.LastSyncAt
+			// Keep legacy single-account fields in sync with first account (or cleared if empty)
+			if len(v.Accounts) > 0 {
+				first := v.Accounts[0]
+				v.IMAPEnabled = first.Enabled
+				v.IMAPHost = first.Host
+				v.IMAPPort = first.Port
+				v.IMAPUsername = first.Username
+				v.IMAPPassword = first.Password
+				v.IMAPFolder = first.Folder
+				v.LastUID = first.LastUID
+				v.LastSyncAt = first.LastSyncAt
+				v.LastError = first.LastError
+			} else {
+				v.IMAPEnabled = false
+				v.IMAPHost = ""
+				v.IMAPUsername = ""
+				v.IMAPPassword = ""
+				v.LastUID = 0
+				v.LastSyncAt = nil
+				v.LastError = ""
 			}
 		}
 		if err := s.store.SaveSetting(r.Context(), "email", v); err != nil {
@@ -726,7 +772,20 @@ func (s *Server) handleSyncEmail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "IMAP poller not initialized")
 		return
 	}
-	count, err := s.imapPoller.SyncNow(r.Context())
+	var req struct {
+		AccountID string `json:"account_id"`
+	}
+	_ = decodeJSON(r, &req)
+
+	var (
+		count int
+		err   error
+	)
+	if strings.TrimSpace(req.AccountID) != "" {
+		count, err = s.imapPoller.SyncAccount(r.Context(), req.AccountID)
+	} else {
+		count, err = s.imapPoller.SyncNow(r.Context())
+	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -739,25 +798,46 @@ func (s *Server) handleTestEmailIMAP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "IMAP poller not initialized")
 		return
 	}
-	var cfg domain.EmailSettings
-	if err := decodeJSON(r, &cfg); err != nil {
-		// Fallback to stored settings if empty body
-		if getErr := s.store.GetSetting(r.Context(), "email", &cfg); getErr != nil {
-			writeError(w, http.StatusBadRequest, "invalid json")
-			return
+	rawBody, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	var acc domain.IMAPAccount
+	if len(bytesTrimSpace(rawBody)) > 0 {
+		_ = json.Unmarshal(rawBody, &acc)
+		if acc.Host == "" && acc.Username == "" {
+			var legacy domain.EmailSettings
+			if err := json.Unmarshal(rawBody, &legacy); err == nil {
+				legacy.NormalizeAccounts()
+				if len(legacy.Accounts) > 0 {
+					acc = legacy.Accounts[0]
+				}
+			}
 		}
 	}
-	if cfg.IMAPPassword == "***" || cfg.IMAPPassword == "" {
-		var prev domain.EmailSettings
-		if err := s.store.GetSetting(r.Context(), "email", &prev); err == nil && prev.IMAPPassword != "" {
-			cfg.IMAPPassword = prev.IMAPPassword
+
+	var prev domain.EmailSettings
+	if err := s.store.GetSetting(r.Context(), "email", &prev); err == nil {
+		prev.NormalizeAccounts()
+		if acc.Host == "" && acc.Username == "" && len(prev.Accounts) > 0 {
+			acc = prev.Accounts[0]
+		} else if acc.Password == "***" || acc.Password == "" {
+			for _, pa := range prev.Accounts {
+				if (acc.ID != "" && pa.ID == acc.ID) ||
+					(acc.ID == "" && strings.EqualFold(pa.Username, acc.Username) && strings.EqualFold(pa.Host, acc.Host)) {
+					acc.Password = pa.Password
+					break
+				}
+			}
 		}
 	}
-	if err := s.imapPoller.TestConnection(r.Context(), cfg); err != nil {
+
+	if err := s.imapPoller.TestAccountConnection(r.Context(), acc); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func bytesTrimSpace(b []byte) []byte {
+	return []byte(strings.TrimSpace(string(b)))
 }
 
 // --- CSV Profiles & Import/Reconciliation ---

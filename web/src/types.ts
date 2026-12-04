@@ -150,16 +150,34 @@ export interface SecuritySettings {
   api_key: string;
 }
 
+export interface IMAPAccount {
+  id: string;
+  name: string;
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  folder: string;
+  sender_whitelist?: string[];
+  subject_keywords?: string[];
+  uid_validity?: number;
+  last_uid?: number;
+  last_sync_at?: string;
+  last_error?: string;
+}
+
 export interface EmailSettings {
+  accounts?: IMAPAccount[];
+  poll_interval_minutes: number;
+  sender_whitelist: string[];
+  subject_keywords: string[];
   imap_enabled: boolean;
   imap_host: string;
   imap_port: number;
   imap_username: string;
   imap_password: string;
   imap_folder: string;
-  poll_interval_minutes: number;
-  sender_whitelist: string[];
-  subject_keywords: string[];
   last_uid: number;
   last_sync_at?: string;
   last_error?: string;

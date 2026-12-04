@@ -1302,7 +1302,7 @@ func (s *Store) ImportConfig(ctx context.Context, cfg *domain.ConfigExport) erro
 			return err
 		}
 	}
-	if cfg.Settings.Email.IMAPHost != "" {
+	if cfg.Settings.Email.IMAPHost != "" || len(cfg.Settings.Email.Accounts) > 0 {
 		if err := s.SaveSetting(ctx, "email", cfg.Settings.Email); err != nil {
 			return err
 		}

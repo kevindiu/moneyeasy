@@ -230,20 +230,93 @@ type SecuritySettings struct {
 	APIKey string `json:"api_key"`
 }
 
+// IMAPAccount represents one monitored IMAP mailbox.
+type IMAPAccount struct {
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	Enabled         bool       `json:"enabled"`
+	Host            string     `json:"host"`
+	Port            int        `json:"port"`
+	Username        string     `json:"username"`
+	Password        string     `json:"password"`
+	Folder          string     `json:"folder"`
+	SenderWhitelist []string   `json:"sender_whitelist,omitempty"`
+	SubjectKeywords []string   `json:"subject_keywords,omitempty"`
+	UIDValidity     uint32     `json:"uid_validity"`
+	LastUID         uint32     `json:"last_uid"`
+	LastSyncAt      *time.Time `json:"last_sync_at,omitempty"`
+	LastError       string     `json:"last_error,omitempty"`
+}
+
 // EmailSettings holds IMAP polling and email ingestion filter configuration.
 type EmailSettings struct {
-	IMAPEnabled         bool       `json:"imap_enabled"`
-	IMAPHost            string     `json:"imap_host"`
-	IMAPPort            int        `json:"imap_port"`
-	IMAPUsername        string     `json:"imap_username"`
-	IMAPPassword        string     `json:"imap_password"`
-	IMAPFolder          string     `json:"imap_folder"`
-	PollIntervalMinutes int        `json:"poll_interval_minutes"`
-	SenderWhitelist     []string   `json:"sender_whitelist"`
-	SubjectKeywords     []string   `json:"subject_keywords"`
-	LastUID             uint32     `json:"last_uid"`
-	LastSyncAt          *time.Time `json:"last_sync_at,omitempty"`
-	LastError           string     `json:"last_error,omitempty"`
+	// Multi-account IMAP list (preferred)
+	Accounts []IMAPAccount `json:"accounts,omitempty"`
+	// Global polling & default filter settings
+	PollIntervalMinutes int      `json:"poll_interval_minutes"`
+	SenderWhitelist     []string `json:"sender_whitelist"`
+	SubjectKeywords     []string `json:"subject_keywords"`
+	// Legacy single-account fields (migrated automatically into Accounts when Accounts is empty)
+	IMAPEnabled  bool       `json:"imap_enabled"`
+	IMAPHost     string     `json:"imap_host"`
+	IMAPPort     int        `json:"imap_port"`
+	IMAPUsername string     `json:"imap_username"`
+	IMAPPassword string     `json:"imap_password"`
+	IMAPFolder   string     `json:"imap_folder"`
+	LastUID      uint32     `json:"last_uid"`
+	LastSyncAt   *time.Time `json:"last_sync_at,omitempty"`
+	LastError    string     `json:"last_error,omitempty"`
+}
+
+// NormalizeAccounts migrates legacy single-account IMAP fields into Accounts when Accounts is empty,
+// and ensures every account has sensible defaults.
+func (e *EmailSettings) NormalizeAccounts() {
+	if len(e.Accounts) == 0 && (strings.TrimSpace(e.IMAPHost) != "" || strings.TrimSpace(e.IMAPUsername) != "") {
+		name := strings.TrimSpace(e.IMAPUsername)
+		if name == "" {
+			name = strings.TrimSpace(e.IMAPHost)
+		}
+		port := e.IMAPPort
+		if port <= 0 {
+			port = 993
+		}
+		folder := strings.TrimSpace(e.IMAPFolder)
+		if folder == "" {
+			folder = "INBOX"
+		}
+		e.Accounts = []IMAPAccount{
+			{
+				ID:         "imap_default",
+				Name:       name,
+				Enabled:    e.IMAPEnabled,
+				Host:       strings.TrimSpace(e.IMAPHost),
+				Port:       port,
+				Username:   strings.TrimSpace(e.IMAPUsername),
+				Password:   e.IMAPPassword,
+				Folder:     folder,
+				LastUID:    e.LastUID,
+				LastSyncAt: e.LastSyncAt,
+				LastError:  e.LastError,
+			},
+		}
+	}
+	for i := range e.Accounts {
+		if strings.TrimSpace(e.Accounts[i].ID) == "" {
+			e.Accounts[i].ID = fmt.Sprintf("imap_%d", i+1)
+		}
+		if e.Accounts[i].Port <= 0 {
+			e.Accounts[i].Port = 993
+		}
+		if strings.TrimSpace(e.Accounts[i].Folder) == "" {
+			e.Accounts[i].Folder = "INBOX"
+		}
+		if strings.TrimSpace(e.Accounts[i].Name) == "" {
+			e.Accounts[i].Name = e.Accounts[i].Username
+			if e.Accounts[i].Name == "" {
+				e.Accounts[i].Name = e.Accounts[i].Host
+			}
+		}
+	}
 }
 
 // CSVProfile defines column mapping and encoding for importing CSV exports.

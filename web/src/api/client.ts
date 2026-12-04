@@ -7,6 +7,7 @@ import type {
   DedupSettings,
   EmailSettings,
   GeneralSettings,
+  IMAPAccount,
   LLMSettings,
   NotificationChannel,
   QuickParseResult,
@@ -145,8 +146,12 @@ export const api = {
       headers: { 'X-API-Key': apiKey },
       body: JSON.stringify(payload),
     }),
-  syncEmailNow: () => request<{ processed: number }>('/ingest/email/sync', { method: 'POST' }),
-  testEmailIMAP: (cfg: EmailSettings) =>
+  syncEmailNow: (accountId?: string) =>
+    request<{ processed: number }>('/ingest/email/sync', {
+      method: 'POST',
+      body: JSON.stringify(accountId ? { account_id: accountId } : {}),
+    }),
+  testEmailIMAP: (cfg: Partial<IMAPAccount> | EmailSettings) =>
     request<{ ok: boolean }>('/ingest/email/test', { method: 'POST', body: JSON.stringify(cfg) }),
 
   listCSVProfiles: () => request<CSVProfile[]>('/csv/profiles'),

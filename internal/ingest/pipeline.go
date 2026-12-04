@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -31,14 +33,16 @@ type PushInput struct {
 
 // EmailInput represents an incoming email webhook or IMAP message.
 type EmailInput struct {
-	From       string `json:"from"`
-	Subject    string `json:"subject"`
-	Body       string `json:"body"`
-	Text       string `json:"text"`
-	HTML       string `json:"html"`
-	MessageID  string `json:"message_id"`
-	ReceivedAt string `json:"received_at"`
-	RawPayload string `json:"-"`
+	From            string   `json:"from"`
+	Subject         string   `json:"subject"`
+	Body            string   `json:"body"`
+	Text            string   `json:"text"`
+	HTML            string   `json:"html"`
+	MessageID       string   `json:"message_id"`
+	ReceivedAt      string   `json:"received_at"`
+	RawPayload      string   `json:"-"`
+	SenderWhitelist []string `json:"-"`
+	SubjectKeywords []string `json:"-"`
 }
 
 // ForceRecordInput allows rescuing any non-recorded RawEvent into a Transaction.
@@ -84,16 +88,18 @@ func (p *Pipeline) SetLLMFactory(fn LLMFactory) {
 }
 
 type incomingEvent struct {
-	Source         string
-	AppOrSender    string
-	TitleOrSubject string
-	Body           string
-	CombinedText   string
-	RawPayload     string
-	DedupHash      string
-	ReceivedAtRaw  string
-	HardWindow     time.Duration
-	EmailSubject   string
+	Source          string
+	AppOrSender     string
+	TitleOrSubject  string
+	Body            string
+	CombinedText    string
+	RawPayload      string
+	DedupHash       string
+	ReceivedAtRaw   string
+	HardWindow      time.Duration
+	EmailSubject    string
+	SenderWhitelist []string
+	SubjectKeywords []string
 }
 
 func (p *Pipeline) ProcessPush(ctx context.Context, in PushInput) (*PushResult, error) {
@@ -161,16 +167,18 @@ func (p *Pipeline) ProcessEmail(ctx context.Context, in EmailInput) (*PushResult
 	}
 
 	return p.processEvent(ctx, incomingEvent{
-		Source:         "email",
-		AppOrSender:    from,
-		TitleOrSubject: subject,
-		Body:           body,
-		CombinedText:   combinedText,
-		RawPayload:     rawPayload,
-		DedupHash:      hashPayload("email", from, hashSeed),
-		ReceivedAtRaw:  in.ReceivedAt,
-		HardWindow:     hardWindow,
-		EmailSubject:   subject,
+		Source:          "email",
+		AppOrSender:     from,
+		TitleOrSubject:  subject,
+		Body:            body,
+		CombinedText:    combinedText,
+		RawPayload:      rawPayload,
+		DedupHash:       hashPayload("email", from, hashSeed),
+		ReceivedAtRaw:   in.ReceivedAt,
+		HardWindow:      hardWindow,
+		EmailSubject:    subject,
+		SenderWhitelist: in.SenderWhitelist,
+		SubjectKeywords: in.SubjectKeywords,
 	})
 }
 
@@ -215,7 +223,14 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 
 	// 2. Email-specific sender whitelist / subject keyword filter
 	if in.Source == "email" {
-		if skip, reason := checkEmailWhitelist(settings.Email, in.AppOrSender, in.EmailSubject); skip {
+		emailFilterCfg := settings.Email
+		if len(in.SenderWhitelist) > 0 {
+			emailFilterCfg.SenderWhitelist = in.SenderWhitelist
+		}
+		if len(in.SubjectKeywords) > 0 {
+			emailFilterCfg.SubjectKeywords = in.SubjectKeywords
+		}
+		if skip, reason := checkEmailWhitelist(emailFilterCfg, in.AppOrSender, in.EmailSubject); skip {
 			ev.Status = domain.EventStatusSkipped
 			ev.SkipReason = reason
 			_ = p.store.UpdateRawEvent(ctx, ev)
@@ -664,10 +679,13 @@ func checkEmailWhitelist(cfg domain.EmailSettings, from, subject string) (bool, 
 	return false, ""
 }
 
+var htmlNoiseBlockRe = regexp.MustCompile(`(?is)<(style|script|head)[^>]*>.*?</(style|script|head)>`)
+
 func stripHTMLTags(htmlStr string) string {
+	cleaned := htmlNoiseBlockRe.ReplaceAllString(htmlStr, " ")
 	var b strings.Builder
 	inTag := false
-	for _, r := range htmlStr {
+	for _, r := range cleaned {
 		switch r {
 		case '<':
 			inTag = true
@@ -680,8 +698,14 @@ func stripHTMLTags(htmlStr string) string {
 			}
 		}
 	}
-	fields := strings.Fields(b.String())
-	return strings.Join(fields, " ")
+	unescaped := html.UnescapeString(b.String())
+	fields := strings.Fields(unescaped)
+	out := strings.Join(fields, " ")
+	runes := []rune(out)
+	if len(runes) > 8000 {
+		return string(runes[:8000])
+	}
+	return out
 }
 
 // IsNotFound checks for store ErrNotFound.

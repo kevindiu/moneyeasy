@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -23,10 +24,18 @@ import (
 	"github.com/kevindiu/moneyeasy/internal/db"
 	"github.com/kevindiu/moneyeasy/internal/domain"
 	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
 	"golang.org/x/text/transform"
 )
 
-// IMAPPoller periodically polls an IMAP mailbox for incoming expense emails.
+const (
+	imapDialTimeout     = 15 * time.Second
+	imapSessionDeadline = 60 * time.Second
+	imapMaxBatchPerSync = 30
+)
+
+// IMAPPoller periodically polls one or more IMAP mailboxes for incoming expense emails.
 type IMAPPoller struct {
 	store    *db.Store
 	pipeline *Pipeline
@@ -55,8 +64,16 @@ func (p *IMAPPoller) Start(ctx context.Context) {
 			if err := p.store.GetSetting(ctx, "email", &cfg); err != nil {
 				continue
 			}
-			cfg = applyIMAPEnvFallback(cfg)
-			if !cfg.IMAPEnabled || cfg.IMAPHost == "" || cfg.IMAPUsername == "" || cfg.IMAPPassword == "" {
+			cfg.NormalizeAccounts()
+			hasActive := false
+			for _, acc := range cfg.Accounts {
+				eff := applyAccountEnvFallback(acc)
+				if eff.Enabled && eff.Host != "" && eff.Username != "" && eff.Password != "" {
+					hasActive = true
+					break
+				}
+			}
+			if !hasActive {
 				continue
 			}
 			interval := time.Duration(maxInt(cfg.PollIntervalMinutes, 1)) * time.Minute
@@ -73,29 +90,37 @@ func (p *IMAPPoller) Start(ctx context.Context) {
 	}
 }
 
-// TestConnection verifies IMAP TLS dial, login, and folder selection.
+// TestConnection verifies IMAP TLS dial, login, and folder selection for a legacy EmailSettings payload.
 func (p *IMAPPoller) TestConnection(ctx context.Context, cfg domain.EmailSettings) error {
-	cfg = applyIMAPEnvFallback(cfg)
-	if cfg.IMAPHost == "" || cfg.IMAPUsername == "" || cfg.IMAPPassword == "" {
+	cfg.NormalizeAccounts()
+	if len(cfg.Accounts) > 0 {
+		return p.TestAccountConnection(ctx, cfg.Accounts[0])
+	}
+	return fmt.Errorf("IMAP host, username, and password are required")
+}
+
+// TestAccountConnection verifies IMAP TLS dial, login, and folder selection for a single IMAPAccount.
+func (p *IMAPPoller) TestAccountConnection(ctx context.Context, acc domain.IMAPAccount) error {
+	eff := applyAccountEnvFallback(acc)
+	if eff.Host == "" || eff.Username == "" || eff.Password == "" {
 		return fmt.Errorf("IMAP host, username, and password are required")
 	}
-	port := cfg.IMAPPort
+	port := eff.Port
 	if port <= 0 {
 		port = 993
 	}
-	folder := cfg.IMAPFolder
+	folder := strings.TrimSpace(eff.Folder)
 	if folder == "" {
 		folder = "INBOX"
 	}
 
-	addr := net.JoinHostPort(cfg.IMAPHost, strconv.Itoa(port))
-	client, err := imapclient.DialTLS(addr, nil)
+	client, err := dialIMAPTLS(ctx, eff.Host, port)
 	if err != nil {
-		return fmt.Errorf("dial tls %s: %w", addr, err)
+		return err
 	}
 	defer client.Close()
 
-	if err := client.Login(cfg.IMAPUsername, cfg.IMAPPassword).Wait(); err != nil {
+	if err := client.Login(eff.Username, eff.Password).Wait(); err != nil {
 		return fmt.Errorf("imap login: %w", err)
 	}
 	if _, err := client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
@@ -105,8 +130,17 @@ func (p *IMAPPoller) TestConnection(ctx context.Context, cfg domain.EmailSetting
 	return nil
 }
 
-// SyncNow fetches new emails since LastUID (or recent 7 days / max 20 messages on first sync).
+// SyncNow fetches new emails across all enabled IMAP accounts.
 func (p *IMAPPoller) SyncNow(ctx context.Context) (int, error) {
+	return p.syncAccounts(ctx, "")
+}
+
+// SyncAccount fetches new emails for a single specified IMAP account ID (even if background polling is disabled on it).
+func (p *IMAPPoller) SyncAccount(ctx context.Context, accountID string) (int, error) {
+	return p.syncAccounts(ctx, strings.TrimSpace(accountID))
+}
+
+func (p *IMAPPoller) syncAccounts(ctx context.Context, targetAccountID string) (int, error) {
 	if !p.mu.TryLock() {
 		return 0, fmt.Errorf("IMAP sync already in progress")
 	}
@@ -116,40 +150,109 @@ func (p *IMAPPoller) SyncNow(ctx context.Context) (int, error) {
 	if err := p.store.GetSetting(ctx, "email", &cfg); err != nil {
 		return 0, err
 	}
-	effective := applyIMAPEnvFallback(cfg)
-	if effective.IMAPHost == "" || effective.IMAPUsername == "" || effective.IMAPPassword == "" {
-		return 0, fmt.Errorf("IMAP credentials not configured")
+	cfg.NormalizeAccounts()
+	if len(cfg.Accounts) == 0 {
+		return 0, fmt.Errorf("no IMAP accounts configured")
 	}
-	port := effective.IMAPPort
+
+	totalProcessed := 0
+	attempted := 0
+	var errs []string
+
+	for i := range cfg.Accounts {
+		acc := cfg.Accounts[i]
+		if targetAccountID != "" {
+			if acc.ID != targetAccountID {
+				continue
+			}
+		} else if !acc.Enabled {
+			continue
+		}
+
+		attempted++
+		n, updatedAcc, err := p.syncOneAccount(ctx, acc)
+		cfg.Accounts[i] = updatedAcc
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", updatedAcc.Name, err))
+		} else {
+			totalProcessed += n
+		}
+	}
+
+	if attempted == 0 {
+		if targetAccountID != "" {
+			return 0, fmt.Errorf("IMAP account %q not found", targetAccountID)
+		}
+		return 0, fmt.Errorf("no enabled IMAP accounts")
+	}
+
+	// Mirror first account status to legacy top-level fields for backward compatibility
+	if len(cfg.Accounts) > 0 {
+		cfg.LastUID = cfg.Accounts[0].LastUID
+		cfg.LastSyncAt = cfg.Accounts[0].LastSyncAt
+		cfg.LastError = cfg.Accounts[0].LastError
+	}
+	_ = p.store.SaveSetting(ctx, "email", cfg)
+
+	if len(errs) > 0 && len(errs) == attempted {
+		return totalProcessed, fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return totalProcessed, nil
+}
+
+func (p *IMAPPoller) syncOneAccount(ctx context.Context, acc domain.IMAPAccount) (int, domain.IMAPAccount, error) {
+	now := time.Now().UTC()
+	eff := applyAccountEnvFallback(acc)
+	if eff.Host == "" || eff.Username == "" || eff.Password == "" {
+		err := fmt.Errorf("IMAP credentials not configured")
+		acc.LastSyncAt = &now
+		acc.LastError = err.Error()
+		return 0, acc, err
+	}
+	port := eff.Port
 	if port <= 0 {
 		port = 993
 	}
-	folder := effective.IMAPFolder
+	folder := strings.TrimSpace(eff.Folder)
 	if folder == "" {
 		folder = "INBOX"
 	}
 
-	addr := net.JoinHostPort(effective.IMAPHost, strconv.Itoa(port))
-	client, err := imapclient.DialTLS(addr, nil)
+	client, err := dialIMAPTLS(ctx, eff.Host, port)
 	if err != nil {
-		p.recordSyncStatus(ctx, cfg, cfg.LastUID, err)
-		return 0, fmt.Errorf("dial tls %s: %w", addr, err)
+		acc.LastSyncAt = &now
+		acc.LastError = err.Error()
+		return 0, acc, err
 	}
 	defer client.Close()
 
-	if err := client.Login(effective.IMAPUsername, effective.IMAPPassword).Wait(); err != nil {
-		p.recordSyncStatus(ctx, cfg, cfg.LastUID, err)
-		return 0, fmt.Errorf("login: %w", err)
+	if err := client.Login(eff.Username, eff.Password).Wait(); err != nil {
+		err = fmt.Errorf("login: %w", err)
+		acc.LastSyncAt = &now
+		acc.LastError = err.Error()
+		return 0, acc, err
 	}
-	if _, err := client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
-		p.recordSyncStatus(ctx, cfg, cfg.LastUID, err)
-		return 0, fmt.Errorf("select %s: %w", folder, err)
+	selData, err := client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		err = fmt.Errorf("select %s: %w", folder, err)
+		acc.LastSyncAt = &now
+		acc.LastError = err.Error()
+		return 0, acc, err
+	}
+
+	// Reset LastUID automatically if mailbox UIDValidity changed (e.g. folder switched or recreated)
+	lastUID := acc.LastUID
+	if selData != nil && selData.UIDValidity != 0 {
+		if acc.UIDValidity != 0 && acc.UIDValidity != selData.UIDValidity {
+			lastUID = 0
+		}
+		acc.UIDValidity = selData.UIDValidity
 	}
 
 	var criteria imap.SearchCriteria
-	if cfg.LastUID > 0 {
+	if lastUID > 0 {
 		var uidSet imap.UIDSet
-		uidSet.AddRange(imap.UID(cfg.LastUID+1), 0)
+		uidSet.AddRange(imap.UID(lastUID+1), 0)
 		criteria.UID = []imap.UIDSet{uidSet}
 	} else {
 		criteria.Since = time.Now().AddDate(0, 0, -7)
@@ -157,24 +260,28 @@ func (p *IMAPPoller) SyncNow(ctx context.Context) (int, error) {
 
 	searchData, err := client.UIDSearch(&criteria, nil).Wait()
 	if err != nil {
-		p.recordSyncStatus(ctx, cfg, cfg.LastUID, err)
-		return 0, fmt.Errorf("uid search: %w", err)
+		err = fmt.Errorf("uid search: %w", err)
+		acc.LastSyncAt = &now
+		acc.LastError = err.Error()
+		return 0, acc, err
 	}
 
 	uids := searchData.AllUIDs()
 	filtered := make([]imap.UID, 0, len(uids))
 	for _, u := range uids {
-		if uint32(u) > cfg.LastUID {
+		if uint32(u) > lastUID {
 			filtered = append(filtered, u)
 		}
 	}
 	if len(filtered) == 0 {
-		p.recordSyncStatus(ctx, cfg, cfg.LastUID, nil)
+		acc.LastUID = lastUID
+		acc.LastSyncAt = &now
+		acc.LastError = ""
 		_ = client.Logout().Wait()
-		return 0, nil
+		return 0, acc, nil
 	}
-	if cfg.LastUID == 0 && len(filtered) > 20 {
-		filtered = filtered[len(filtered)-20:]
+	if len(filtered) > imapMaxBatchPerSync {
+		filtered = filtered[len(filtered)-imapMaxBatchPerSync:]
 	}
 
 	var fetchSet imap.UIDSet
@@ -188,12 +295,14 @@ func (p *IMAPPoller) SyncNow(ctx context.Context) (int, error) {
 
 	msgs, err := client.Fetch(fetchSet, fetchOpts).Collect()
 	if err != nil {
-		p.recordSyncStatus(ctx, cfg, cfg.LastUID, err)
-		return 0, fmt.Errorf("fetch: %w", err)
+		err = fmt.Errorf("fetch: %w", err)
+		acc.LastSyncAt = &now
+		acc.LastError = err.Error()
+		return 0, acc, err
 	}
 	_ = client.Logout().Wait()
 
-	maxUID := cfg.LastUID
+	maxUID := lastUID
 	processed := 0
 	for _, msg := range msgs {
 		if uint32(msg.UID) > maxUID {
@@ -204,36 +313,44 @@ func (p *IMAPPoller) SyncNow(ctx context.Context) (int, error) {
 			continue
 		}
 		emailIn := parseRawMIMEMessage(rawBytes, msg.InternalDate)
+		emailIn.SenderWhitelist = acc.SenderWhitelist
+		emailIn.SubjectKeywords = acc.SubjectKeywords
 		if _, err := p.pipeline.ProcessEmail(ctx, emailIn); err != nil {
-			log.Printf("imap: process uid %d error: %v", msg.UID, err)
+			log.Printf("imap[%s]: process uid %d error: %v", acc.Name, msg.UID, err)
 			continue
 		}
 		processed++
 	}
 
-	p.recordSyncStatus(ctx, cfg, maxUID, nil)
-	return processed, nil
+	acc.LastUID = maxUID
+	acc.LastSyncAt = &now
+	acc.LastError = ""
+	return processed, acc, nil
 }
 
-func (p *IMAPPoller) recordSyncStatus(ctx context.Context, cfg domain.EmailSettings, lastUID uint32, syncErr error) {
-	now := time.Now().UTC()
-	cfg.LastUID = lastUID
-	cfg.LastSyncAt = &now
-	if syncErr != nil {
-		cfg.LastError = syncErr.Error()
-	} else {
-		cfg.LastError = ""
+func dialIMAPTLS(ctx context.Context, host string, port int) (*imapclient.Client, error) {
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	dialer := &net.Dialer{Timeout: imapDialTimeout}
+	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("dial %s: %w", addr, err)
 	}
-	_ = p.store.SaveSetting(ctx, "email", cfg)
+	_ = rawConn.SetDeadline(time.Now().Add(imapSessionDeadline))
+	tlsConn := tls.Client(rawConn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = rawConn.Close()
+		return nil, fmt.Errorf("tls handshake %s: %w", addr, err)
+	}
+	return imapclient.New(tlsConn, nil), nil
 }
 
-func applyIMAPEnvFallback(cfg domain.EmailSettings) domain.EmailSettings {
-	if cfg.IMAPPassword == "" {
+func applyAccountEnvFallback(acc domain.IMAPAccount) domain.IMAPAccount {
+	if acc.Password == "" {
 		if v := os.Getenv("IMAP_PASSWORD"); v != "" {
-			cfg.IMAPPassword = v
+			acc.Password = v
 		}
 	}
-	return cfg
+	return acc
 }
 
 func parseRawMIMEMessage(raw []byte, fallbackDate time.Time) EmailInput {
@@ -266,7 +383,12 @@ func parseRawMIMEMessage(raw []byte, fallbackDate time.Time) EmailInput {
 		receivedAt = d
 	}
 
-	plainBody, htmlBody := extractEmailBodies(msg.Header.Get("Content-Type"), msg.Header.Get("Content-Transfer-Encoding"), msg.Body)
+	plainBody, htmlBody := extractEmailBodies(
+		msg.Header.Get("Content-Type"),
+		msg.Header.Get("Content-Transfer-Encoding"),
+		msg.Header.Get("Content-Disposition"),
+		msg.Body,
+	)
 	body := plainBody
 	if strings.TrimSpace(body) == "" && strings.TrimSpace(htmlBody) != "" {
 		body = stripHTMLTags(htmlBody)
@@ -283,7 +405,12 @@ func parseRawMIMEMessage(raw []byte, fallbackDate time.Time) EmailInput {
 	}
 }
 
-func extractEmailBodies(contentType, transferEncoding string, r io.Reader) (plain string, html string) {
+func extractEmailBodies(contentType, transferEncoding, contentDisposition string, r io.Reader) (plain string, html string) {
+	if contentDisposition != "" {
+		if disp, _, err := mime.ParseMediaType(contentDisposition); err == nil && strings.EqualFold(disp, "attachment") {
+			return "", ""
+		}
+	}
 	if contentType == "" {
 		contentType = "text/plain; charset=utf-8"
 	}
@@ -304,7 +431,12 @@ func extractEmailBodies(contentType, transferEncoding string, r io.Reader) (plai
 			if err != nil {
 				break
 			}
-			pPlain, pHTML := extractEmailBodies(part.Header.Get("Content-Type"), part.Header.Get("Content-Transfer-Encoding"), part)
+			pPlain, pHTML := extractEmailBodies(
+				part.Header.Get("Content-Type"),
+				part.Header.Get("Content-Transfer-Encoding"),
+				part.Header.Get("Content-Disposition"),
+				part,
+			)
 			if plain == "" && pPlain != "" {
 				plain = pPlain
 			}
@@ -314,6 +446,11 @@ func extractEmailBodies(contentType, transferEncoding string, r io.Reader) (plai
 			_ = part.Close()
 		}
 		return plain, html
+	}
+
+	// Ignore non-text parts (images, PDFs, calendars, binary attachments)
+	if !strings.EqualFold(mediaType, "text/plain") && !strings.EqualFold(mediaType, "text/html") {
+		return "", ""
 	}
 
 	decodedReader := decodeTransferEncoding(transferEncoding, r)
@@ -360,6 +497,12 @@ func charsetReader(charset string, input io.Reader) (io.Reader, error) {
 		return transform.NewReader(input, japanese.ISO2022JP.NewDecoder()), nil
 	case "euc-jp", "eucjp":
 		return transform.NewReader(input, japanese.EUCJP.NewDecoder()), nil
+	case "big5", "big-5", "big5-hkscs", "cp950":
+		return transform.NewReader(input, traditionalchinese.Big5.NewDecoder()), nil
+	case "gbk", "gb2312", "cp936", "x-gbk":
+		return transform.NewReader(input, simplifiedchinese.GBK.NewDecoder()), nil
+	case "gb18030":
+		return transform.NewReader(input, simplifiedchinese.GB18030.NewDecoder()), nil
 	default:
 		return input, nil
 	}
