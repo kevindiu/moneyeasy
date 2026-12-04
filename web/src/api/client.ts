@@ -70,7 +70,7 @@ export const api = {
     return request<DashboardSummary>(`/dashboard?${qs.toString()}`);
   },
 
-  listTransactions: (params: { month?: string; category_id?: string; source?: string; tx_type?: string; tag?: string; q?: string } = {}) => {
+  listTransactions: (params: { month?: string; category_id?: string; source?: string; tx_type?: string; tag?: string; q?: string; limit?: number; offset?: number } = {}) => {
     const qs = new URLSearchParams();
     if (params.month) qs.set('month', params.month);
     if (params.category_id) qs.set('category_id', params.category_id);
@@ -78,6 +78,8 @@ export const api = {
     if (params.tx_type) qs.set('tx_type', params.tx_type);
     if (params.tag) qs.set('tag', params.tag);
     if (params.q) qs.set('q', params.q);
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (params.offset) qs.set('offset', String(params.offset));
     const query = qs.toString();
     return request<Transaction[]>(`/transactions${query ? `?${query}` : ''}`);
   },

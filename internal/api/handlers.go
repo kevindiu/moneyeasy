@@ -131,6 +131,10 @@ func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	limit := parseIntQuery(r, "limit", 200)
+	if limit > 500 {
+		limit = 500
+	}
 	txs, err := s.store.ListTransactions(r.Context(), db.TransactionFilter{
 		Month:      strings.TrimSpace(r.URL.Query().Get("month")),
 		CategoryID: strings.TrimSpace(r.URL.Query().Get("category_id")),
@@ -138,7 +142,7 @@ func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) 
 		TxType:     strings.TrimSpace(r.URL.Query().Get("tx_type")),
 		Tag:        strings.TrimSpace(r.URL.Query().Get("tag")),
 		Query:      strings.TrimSpace(r.URL.Query().Get("q")),
-		Limit:      parseIntQuery(r, "limit", 200),
+		Limit:      limit,
 		Offset:     parseIntQuery(r, "offset", 0),
 		Location:   loc,
 	})
@@ -898,7 +902,7 @@ func (s *Server) handleExportTransactionsCSV(w http.ResponseWriter, r *http.Requ
 		TxType:     strings.TrimSpace(r.URL.Query().Get("tx_type")),
 		Tag:        strings.TrimSpace(r.URL.Query().Get("tag")),
 		Query:      strings.TrimSpace(r.URL.Query().Get("q")),
-		Limit:      500,
+		Limit:      100000,
 		Location:   loc,
 	})
 	if err != nil {

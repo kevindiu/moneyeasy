@@ -1,9 +1,21 @@
 package domain
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
+
+// FormatAmount formats a monetary value using 0 decimals for zero-decimal currencies
+// (JPY, KRW, TWD, VND) and 2 decimals for all other currencies.
+func FormatAmount(amount float64, currency string) string {
+	switch strings.ToUpper(strings.TrimSpace(currency)) {
+	case "JPY", "KRW", "TWD", "VND":
+		return fmt.Sprintf("%.0f", amount)
+	default:
+		return fmt.Sprintf("%.2f", amount)
+	}
+}
 
 // Transaction type values.
 const (
@@ -317,13 +329,14 @@ type DashboardSummary struct {
 	RecentTransactions []Transaction   `json:"recent_transactions"`
 }
 
-// ConfigExport represents a full portable backup of settings, categories, rules, and channels.
+// ConfigExport represents a full portable backup of settings, categories, rules, recurring rules, and channels.
 type ConfigExport struct {
-	Version     int                   `json:"version"`
-	ExportedAt  time.Time             `json:"exported_at"`
-	Categories  []Category            `json:"categories"`
-	Rules       []Rule                `json:"rules"`
-	Channels    []NotificationChannel `json:"channels"`
-	CSVProfiles []CSVProfile          `json:"csv_profiles"`
-	Settings    AllSettings           `json:"settings"`
+	Version        int                   `json:"version"`
+	ExportedAt     time.Time             `json:"exported_at"`
+	Categories     []Category            `json:"categories"`
+	Rules          []Rule                `json:"rules"`
+	Channels       []NotificationChannel `json:"channels"`
+	CSVProfiles    []CSVProfile          `json:"csv_profiles"`
+	RecurringRules []RecurringRule       `json:"recurring_rules,omitempty"`
+	Settings       AllSettings           `json:"settings"`
 }

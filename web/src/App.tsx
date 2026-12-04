@@ -16,12 +16,12 @@ import { DashboardPage } from './pages/DashboardPage';
 import { InboxPage } from './pages/InboxPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
-import type { AllSettings, Category, RawEvent, Transaction, TxType } from './types';
+import type { AllSettings, Category, RawEvent, RawEventStatus, Transaction, TxType } from './types';
 
 type Tab = 'dashboard' | 'transactions' | 'inbox' | 'csv' | 'settings';
 
 export function App() {
-  const { lang, setLang, t } = useI18n();
+  const { lang, setLang, t, tr } = useI18n();
   const [tab, setTab] = useState<Tab>('dashboard');
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -34,6 +34,7 @@ export function App() {
   const [settings, setSettings] = useState<AllSettings | null>(null);
   const [appVersion, setAppVersion] = useState<string>('');
   const [needsReviewCount, setNeedsReviewCount] = useState(0);
+  const [inboxInitialStatus, setInboxInitialStatus] = useState<'' | RawEventStatus>('');
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -86,7 +87,7 @@ export function App() {
       setNeedsLogin(false);
       await loadBootstrap();
     } catch {
-      setLoginError('密碼唔正確');
+      setLoginError(tr('密碼唔正確', 'Incorrect password', 'パスワードが正しくありません'));
     }
   };
 
@@ -133,7 +134,7 @@ export function App() {
     }
     if (data.create_rule && data.merchant.trim() && data.category_id) {
       await api.createRule({
-        name: `商戶規則: ${data.merchant.trim()}`,
+        name: `${tr('商戶規則', 'Merchant rule', '店舗ルール')}: ${data.merchant.trim()}`,
         scope: 'all',
         rule_type: 'categorize',
         pattern: data.merchant.trim(),
@@ -157,7 +158,7 @@ export function App() {
   if (!authChecked) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-400 text-sm">
-        載入中...
+        {tr('載入中...', 'Loading...', '読み込み中...')}
       </div>
     );
   }
@@ -171,12 +172,12 @@ export function App() {
         >
           <div className="flex items-center gap-2 text-white font-bold text-lg">
             <Lock className="w-5 h-5 text-emerald-400" />
-            MoneyEasy 登入
+            {tr('MoneyEasy 登入', 'MoneyEasy Sign In', 'MoneyEasy ログイン')}
           </div>
           {loginError && <div className="text-xs text-red-400">{loginError}</div>}
           <input
             type="password"
-            placeholder="輸入 APP_PASSWORD"
+            placeholder={tr('輸入 APP_PASSWORD', 'Enter APP_PASSWORD', 'APP_PASSWORD を入力')}
             value={passwordInput}
             onChange={(e) => setPasswordInput(e.target.value)}
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white"
@@ -185,7 +186,7 @@ export function App() {
             type="submit"
             className="w-full py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-sm"
           >
-            進入
+            {tr('進入', 'Sign In', 'ログイン')}
           </button>
         </form>
       </div>
@@ -212,7 +213,7 @@ export function App() {
           <div>
             <div className="font-bold text-white leading-tight">MoneyEasy</div>
             <div className="text-[11px] text-slate-400">
-              自動化個人記數{appVersion ? ` · ${appVersion}` : ''}
+              {tr('自動化個人記數', 'Personal Finance Tracker', '自動家計簿')}{appVersion ? ` · ${appVersion}` : ''}
             </div>
           </div>
         </div>
@@ -298,7 +299,12 @@ export function App() {
           {tab === 'dashboard' && (
             <DashboardPage
               refreshKey={refreshKey}
-              onNavigate={setTab}
+              onNavigate={(nextTab, opts) => {
+                if (nextTab === 'inbox') {
+                  setInboxInitialStatus(opts?.inboxStatus ?? '');
+                }
+                setTab(nextTab);
+              }}
               onOpenQuickAdd={openQuickAdd}
               onEditTx={openEditTx}
             />
@@ -318,6 +324,7 @@ export function App() {
               apiKey={settings.security.api_key}
               defaultCurrency={settings.general.default_currency}
               categories={categories}
+              initialStatus={inboxInitialStatus}
               onRescueEvent={openRescueEvent}
               onRefresh={refreshAll}
             />

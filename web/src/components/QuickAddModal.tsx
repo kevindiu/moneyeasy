@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Sparkles, Trash2, X } from 'lucide-react';
 import { api } from '../api/client';
+import { useI18n } from '../i18n';
 import type { Category, Transaction, TxType } from '../types';
 
 export interface QuickAddInitialData {
@@ -59,6 +60,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   onSubmit,
   onDelete,
 }) => {
+  const { tr } = useI18n();
   const [txType, setTxType] = useState<TxType>('expense');
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState(defaultCurrency || 'USD');
@@ -97,13 +99,17 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   if (!open) return null;
 
   const title =
-    mode === 'edit' ? '編輯交易' : mode === 'rescue' ? '補記事件為交易' : '手動記一筆數';
+    mode === 'edit'
+      ? tr('編輯交易', 'Edit Transaction', '取引を編集')
+      : mode === 'rescue'
+        ? tr('補記事件為交易', 'Rescue Event as Transaction', 'イベントを取引として記帳')
+        : tr('手動記一筆數', 'Add Transaction', '取引を追加');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const num = Number(amount);
     if (!num || num <= 0) {
-      setError('請輸入大於 0 嘅金額');
+      setError(tr('請輸入大於 0 嘅金額', 'Please enter an amount greater than 0', '0より大きい金額を入力してください'));
       return;
     }
     setSaving(true);
@@ -149,9 +155,13 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       if (res.category_id) setCategoryId(res.category_id);
       if (res.payment_method) setPaymentMethod(res.payment_method);
       if (res.occurred_at) setOccurredAt(toLocalDateTimeInput(res.occurred_at));
-      setParseMsg(res.used_llm ? '✨ 已用 AI 解析並填好表格' : '⚡ 已按關鍵字快速填好表格');
+      setParseMsg(
+        res.used_llm
+          ? tr('✨ 已用 AI 解析並填好表格', '✨ Parsed and filled with AI', '✨ AIで解析して入力しました')
+          : tr('⚡ 已按關鍵字快速填好表格', '⚡ Filled with quick keyword parser', '⚡ キーワード解析で入力しました'),
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : '解析失敗');
+      setError(err instanceof Error ? err.message : tr('解析失敗', 'Parse failed', '解析に失敗しました'));
     } finally {
       setParsing(false);
     }
@@ -159,13 +169,13 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
   const handleDelete = async () => {
     if (!initial?.id || !onDelete) return;
-    if (!confirm('確定要刪除呢筆交易？')) return;
+    if (!confirm(tr('確定要刪除呢筆交易？', 'Delete this transaction?', 'この取引を削除しますか？'))) return;
     setSaving(true);
     try {
       await onDelete(initial.id);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '刪除失敗');
+      setError(err instanceof Error ? err.message : tr('刪除失敗', 'Delete failed', '削除に失敗しました'));
     } finally {
       setSaving(false);
     }
@@ -196,12 +206,12 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             <div className="p-3 rounded-xl bg-slate-950 border border-emerald-500/30 space-y-2">
               <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-300">
                 <Sparkles className="w-3.5 h-3.5" />
-                一句話快速填表
+                {tr('一句話快速填表', 'Quick Natural Language Fill', '自然言語でクイック入力')}
               </div>
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="例如：午餐 85 / 退款 200"
+                  placeholder={tr('例如：午餐 85 / 退款 200', 'e.g. Coffee 6.50 / Refund 20', '例：ランチ 1200 / 返金 500')}
                   value={nlText}
                   onChange={(e) => setNlText(e.target.value)}
                   onKeyDown={(e) => {
@@ -218,7 +228,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                   onClick={handleQuickParse}
                   className="px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 text-xs font-medium border border-emerald-500/30 disabled:opacity-50"
                 >
-                  {parsing ? '解析中...' : '解析'}
+                  {parsing ? tr('解析中...', 'Parsing...', '解析中...') : tr('解析', 'Parse', '解析')}
                 </button>
               </div>
               {parseMsg && <div className="text-[11px] text-emerald-400">{parseMsg}</div>}
@@ -227,14 +237,14 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
           {/* Transaction Type */}
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1.5">交易類型</label>
+            <label className="block text-xs font-medium text-slate-400 mb-1.5">{tr('交易類型', 'Type', '取引タイプ')}</label>
             <div className="grid grid-cols-4 gap-1.5">
               {(
                 [
-                  { id: 'expense', label: '💸 支出' },
-                  { id: 'income', label: '💵 收入' },
-                  { id: 'refund', label: '↩️ 退款' },
-                  { id: 'transfer', label: '🔄 轉帳' },
+                  { id: 'expense', label: tr('💸 支出', '💸 Expense', '💸 支出') },
+                  { id: 'income', label: tr('💵 收入', '💵 Income', '💵 収入') },
+                  { id: 'refund', label: tr('↩️ 退款', '↩️ Refund', '↩️ 返金') },
+                  { id: 'transfer', label: tr('🔄 轉帳', '🔄 Transfer', '🔄 振替') },
                 ] as const
               ).map((opt) => (
                 <button
@@ -255,7 +265,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
           {/* Amount (single-currency focused with inline currency badge) */}
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1">金額 *</label>
+            <label className="block text-xs font-medium text-slate-400 mb-1">{tr('金額 *', 'Amount *', '金額 *')}</label>
             <div className="relative flex items-center">
               <span className="absolute left-3.5 px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-300 select-none">
                 {currency || defaultCurrency || 'USD'}
@@ -275,10 +285,10 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
           {/* Merchant */}
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1">商戶 / 項目</label>
+            <label className="block text-xs font-medium text-slate-400 mb-1">{tr('商戶 / 項目', 'Merchant / Item', '店舗 / 項目')}</label>
             <input
               type="text"
-              placeholder="例如：午餐 / 超市 / 薪金"
+              placeholder={tr('例如：午餐 / 超市 / 薪金', 'e.g. Coffee / Groceries / Salary', '例：ランチ / スーパー / 給与')}
               value={merchant}
               onChange={(e) => setMerchant(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
@@ -287,7 +297,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
           {/* Category Grid */}
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1.5">分類</label>
+            <label className="block text-xs font-medium text-slate-400 mb-1.5">{tr('分類', 'Category', 'カテゴリ')}</label>
             <div className="grid grid-cols-3 gap-2">
               {categories.map((c) => {
                 const active = categoryId === c.id;
@@ -312,7 +322,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
           {/* Payment Method Pills */}
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1.5">付款方式</label>
+            <label className="block text-xs font-medium text-slate-400 mb-1.5">{tr('付款方式', 'Payment Method', '支払方法')}</label>
             <div className="flex flex-wrap gap-1.5 mb-2">
               {paymentMethods.map((pm) => {
                 const active = paymentMethod === pm;
@@ -334,7 +344,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             </div>
             <input
               type="text"
-              placeholder="或自訂付款方式"
+              placeholder={tr('或自訂付款方式', 'Or custom payment method', 'またはカスタム支払方法')}
               value={paymentMethod}
               onChange={(e) => setPaymentMethod(e.target.value)}
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-emerald-500"
@@ -344,7 +354,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           {/* Tags */}
           <div>
             <label className="block text-xs font-medium text-slate-400 mb-1">
-              標籤 Tags（逗號分隔，例如 travel, reimbursable）
+              {tr('標籤 Tags（逗號分隔，例如 travel, reimbursable）', 'Tags (comma-separated, e.g. travel, reimbursable)', 'タグ（カンマ区切り、例: travel, business）')}
             </label>
             <input
               type="text"
@@ -358,7 +368,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           {/* Date/Time & Note */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">消費時間</label>
+              <label className="block text-xs font-medium text-slate-400 mb-1">{tr('消費時間', 'Date & Time', '日時')}</label>
               <input
                 type="datetime-local"
                 value={occurredAt}
@@ -367,10 +377,10 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">備註</label>
+              <label className="block text-xs font-medium text-slate-400 mb-1">{tr('備註', 'Note', 'メモ')}</label>
               <input
                 type="text"
-                placeholder="可留空"
+                placeholder={tr('可留空', 'Optional', '任意')}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
@@ -386,7 +396,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 onChange={(e) => setIsReconciled(e.target.checked)}
                 className="rounded border-slate-700 bg-slate-950 text-emerald-500"
               />
-              已對帳 (Reconciled)
+              {tr('已對帳 (Reconciled)', 'Reconciled', '照合済み')}
             </label>
           )}
 
@@ -398,7 +408,11 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 onChange={(e) => setCreateRule(e.target.checked)}
                 className="rounded border-slate-700 bg-slate-950 text-emerald-500"
               />
-              同時記住「{merchant.trim()}」→ 此分類（自動建立商戶規則）
+              {tr(
+                `同時記住「${merchant.trim()}」→ 此分類（自動建立商戶規則）`,
+                `Remember "${merchant.trim()}" → this category (create auto-categorize rule)`,
+                `「${merchant.trim()}」→ このカテゴリを記憶（自動分類ルールを作成）`,
+              )}
             </label>
           )}
 
@@ -411,7 +425,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-red-500/15 text-red-400 hover:bg-red-500/25 text-sm font-medium"
               >
                 <Trash2 className="w-4 h-4" />
-                刪除
+                {tr('刪除', 'Delete', '削除')}
               </button>
             ) : (
               <div />
@@ -422,14 +436,18 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 onClick={onClose}
                 className="px-4 py-2.5 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-sm font-medium"
               >
-                取消
+                {tr('取消', 'Cancel', 'キャンセル')}
               </button>
               <button
                 type="submit"
                 disabled={saving}
                 className="px-5 py-2.5 rounded-xl bg-emerald-500 text-slate-950 hover:bg-emerald-400 font-semibold text-sm disabled:opacity-50"
               >
-                {saving ? '儲存中...' : mode === 'edit' ? '更新' : '記帳'}
+                {saving
+                  ? tr('儲存中...', 'Saving...', '保存中...')
+                  : mode === 'edit'
+                    ? tr('更新', 'Update', '更新')
+                    : tr('記帳', 'Save', '保存')}
               </button>
             </div>
           </div>

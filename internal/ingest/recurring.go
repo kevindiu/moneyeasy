@@ -101,7 +101,7 @@ func (s *RecurringScheduler) ProcessDue(ctx context.Context, now time.Time) (int
 		if s.dispatcher != nil {
 			s.dispatcher.DispatchAsync(notify.NotificationEvent{
 				Type:        notify.EventExpenseRecorded,
-				Title:       fmt.Sprintf("🔁 固定帳單自動記帳：%s %.0f %s", tx.Merchant, tx.Amount, tx.Currency),
+				Title:       fmt.Sprintf("🔁 固定帳單自動記帳：%s %s %s", tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
 				Message:     fmt.Sprintf("規則：%s (%s)\n下次執行：%s", r.Name, r.Frequency, r.NextRunDate),
 				Transaction: tx,
 			})
@@ -122,6 +122,11 @@ func computeNextRunDate(r domain.RecurringRule, from time.Time) string {
 	default: // monthly
 		nextMonth := base.AddDate(0, 1, 0)
 		day := r.DayOfMonth
+		if day < 1 && r.NextRunDate != "" {
+			if dt, err := time.Parse("2006-01-02", r.NextRunDate); err == nil {
+				day = dt.Day()
+			}
+		}
 		if day < 1 {
 			day = base.Day()
 		}

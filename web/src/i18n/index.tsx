@@ -239,12 +239,14 @@ interface I18nContextValue {
   lang: Locale;
   setLang: (next: Locale) => void;
   t: (key: string) => string;
+  tr: (zh: string, en: string, ja?: string) => string;
 }
 
 const I18nContext = createContext<I18nContextValue>({
   lang: 'zh-TW',
   setLang: () => {},
   t: (key) => MESSAGES['zh-TW'][key] || key,
+  tr: (zh) => zh,
 });
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -259,9 +261,14 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [lang]);
 
   const t = (key: string) => MESSAGES[lang]?.[key] || MESSAGES['zh-TW'][key] || key;
+  const tr = (zh: string, en: string, ja?: string) => {
+    if (lang === 'en') return en;
+    if (lang === 'ja') return ja || en;
+    return zh;
+  };
 
   return (
-    <I18nContext.Provider value={{ lang, setLang: setLangState, t }}>
+    <I18nContext.Provider value={{ lang, setLang: setLangState, t, tr }}>
       {children}
     </I18nContext.Provider>
   );

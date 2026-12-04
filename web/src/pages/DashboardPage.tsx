@@ -2,11 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, Inbox, TrendingUp } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
-import type { DashboardPeriod, DashboardSummary, Transaction, TxType } from '../types';
+import type { DashboardPeriod, DashboardSummary, RawEventStatus, Transaction, TxType } from '../types';
 
 interface DashboardPageProps {
   refreshKey: number;
-  onNavigate: (tab: 'dashboard' | 'transactions' | 'inbox' | 'csv' | 'settings') => void;
+  onNavigate: (
+    tab: 'dashboard' | 'transactions' | 'inbox' | 'csv' | 'settings',
+    opts?: { inboxStatus?: '' | RawEventStatus },
+  ) => void;
   onOpenQuickAdd: () => void;
   onEditTx: (tx: Transaction) => void;
 }
@@ -40,32 +43,32 @@ export function formatMoney(amount: number, currency: string): string {
   }
 }
 
-export function getTxTypeMeta(txType?: TxType) {
+export function getTxTypeMeta(txType?: TxType, t?: (k: string) => string) {
   switch (txType) {
     case 'income':
       return {
-        label: '收入',
+        label: t ? t('tx.type.income') : '收入',
         badgeClass: 'bg-emerald-500/20 text-emerald-300',
         amountClass: 'text-emerald-400',
         prefix: '+',
       };
     case 'refund':
       return {
-        label: '退款',
+        label: t ? t('tx.type.refund') : '退款',
         badgeClass: 'bg-sky-500/20 text-sky-300',
         amountClass: 'text-sky-300',
         prefix: '+',
       };
     case 'transfer':
       return {
-        label: '轉帳',
+        label: t ? t('tx.type.transfer') : '轉帳',
         badgeClass: 'bg-slate-700 text-slate-300',
         amountClass: 'text-slate-400',
         prefix: '',
       };
     default:
       return {
-        label: '支出',
+        label: t ? t('tx.type.expense') : '支出',
         badgeClass: 'bg-slate-800 text-slate-300',
         amountClass: 'text-white',
         prefix: '',
@@ -78,7 +81,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onNavigate,
   onEditTx,
 }) => {
-  const { t } = useI18n();
+  const { t, tr } = useI18n();
   const [period, setPeriod] = useState<DashboardPeriod>('month');
   const [anchorDate, setAnchorDate] = useState(() => formatLocalYMD(new Date()));
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
@@ -97,7 +100,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         }
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : '載入失敗');
+        if (active) setError(err instanceof Error ? err.message : tr('載入失敗', 'Failed to load', '読み込みに失敗しました'));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -173,14 +176,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       {/* Alerts for Needs Review / Skipped */}
       {summary && summary.needs_review_count > 0 && (
         <button
-          onClick={() => onNavigate('inbox')}
+          onClick={() => onNavigate('inbox', { inboxStatus: 'needs_review' })}
           className="w-full flex items-center justify-between p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-200 hover:bg-amber-500/20 transition text-left"
         >
           <div className="flex items-center gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
             <div>
-              <div className="text-sm font-semibold">有 {summary.needs_review_count} 條事件待確認</div>
-              <div className="text-xs text-amber-300/80">撳呢度去 Event Inbox 檢視或一鍵補記</div>
+              <div className="text-sm font-semibold">
+                {tr(
+                  `有 ${summary.needs_review_count} 條事件待確認`,
+                  `${summary.needs_review_count} events need review`,
+                  `${summary.needs_review_count} 件の未確認イベントがあります`,
+                )}
+              </div>
+              <div className="text-xs text-amber-300/80">
+                {tr(
+                  '撳呢度去事件匣檢視或一鍵補記',
+                  'Tap here to review or rescue in Event Inbox',
+                  'タップして受信ボックスで確認・記帳できます',
+                )}
+              </div>
             </div>
           </div>
           <ArrowRight className="w-4 h-4 text-amber-300" />
@@ -195,17 +210,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             {loading ? '...' : formatMoney(summary?.total_amount || 0, summary?.currency || 'USD')}
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            {summary?.transaction_count || 0} 筆交易
+            {tr(`${summary?.transaction_count || 0} 筆交易`, `${summary?.transaction_count || 0} transactions`, `${summary?.transaction_count || 0} 件`)}
             {(summary?.total_refund || 0) > 0 && (
               <span className="text-sky-300">
                 {' '}
-                · 退款 {formatMoney(summary?.total_refund || 0, summary?.currency || 'USD')}
+                · {t('tx.type.refund')} {formatMoney(summary?.total_refund || 0, summary?.currency || 'USD')}
               </span>
             )}
           </div>
           {(summary?.total_income || 0) > 0 && (
             <div className="mt-1 text-xs text-emerald-300">
-              收入 {formatMoney(summary?.total_income || 0, summary?.currency || 'USD')} · 結餘{' '}
+              {t('tx.type.income')} {formatMoney(summary?.total_income || 0, summary?.currency || 'USD')} · {tr('結餘', 'Net', '純収支')}{' '}
               {formatMoney(summary?.net_amount || 0, summary?.currency || 'USD')}
             </div>
           )}
@@ -216,13 +231,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           className="p-4 rounded-2xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-left transition"
         >
           <div className="flex items-center gap-1.5 text-xs text-slate-400">
-            <Inbox className="w-3.5 h-3.5" /> 已略過 / 待處理
+            <Inbox className="w-3.5 h-3.5" /> {tr('已略過 / 待處理', 'Skipped / Pending', 'スキップ / 未確認')}
           </div>
           <div className="mt-1 text-2xl font-bold text-white tabular-nums">
             {(summary?.skipped_count || 0) + (summary?.needs_review_count || 0)}
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            Skip {summary?.skipped_count || 0} · 待審 {summary?.needs_review_count || 0}
+            {tr(
+              `Skip ${summary?.skipped_count || 0} · 待審 ${summary?.needs_review_count || 0}`,
+              `Skipped ${summary?.skipped_count || 0} · Review ${summary?.needs_review_count || 0}`,
+              `スキップ ${summary?.skipped_count || 0} · 未確認 ${summary?.needs_review_count || 0}`,
+            )}
           </div>
         </button>
 
@@ -243,11 +262,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 )}`}
           </div>
           <div className="mt-1 text-xs text-slate-400 tabular-nums">
-            收入 {formatMoney(summary?.total_income || 0, summary?.currency || 'USD')}
+            {t('tx.type.income')} {formatMoney(summary?.total_income || 0, summary?.currency || 'USD')}
             {(summary?.total_refund || 0) > 0 && (
               <span className="text-sky-300">
                 {' '}
-                · 退款 {formatMoney(summary?.total_refund || 0, summary?.currency || 'USD')}
+                · {t('tx.type.refund')} {formatMoney(summary?.total_refund || 0, summary?.currency || 'USD')}
               </span>
             )}
           </div>
@@ -280,7 +299,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               return (
                 <div
                   key={d.date}
-                  title={`${d.date}: ${formatMoney(d.total_amount, summary.currency)} (${d.count}筆)`}
+                  title={`${d.date}: ${formatMoney(d.total_amount, summary.currency)} (${tr(`${d.count}筆`, `${d.count} tx`, `${d.count}件`)})`}
                   className="flex-1 flex flex-col items-center justify-end h-full group"
                 >
                   <div
@@ -330,7 +349,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                 : 'bg-slate-800 text-slate-400'
                           }`}
                         >
-                          預算 {Math.round((c.total_amount / c.budget_monthly) * 100)}% (
+                          {tr('預算', 'Budget', '予算')} {Math.round((c.total_amount / c.budget_monthly) * 100)}% (
                           {formatMoney(c.budget_monthly, summary.currency)})
                         </span>
                       )}
@@ -374,7 +393,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         ) : (
           <div className="divide-y divide-slate-800/80">
             {summary.recent_transactions.map((tx) => {
-              const meta = getTxTypeMeta(tx.tx_type);
+              const meta = getTxTypeMeta(tx.tx_type, t);
               return (
                 <button
                   key={tx.id}
@@ -387,7 +406,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-sm font-medium text-white truncate">
-                        <span className="truncate">{tx.merchant || tx.category_name || '未命名項目'}</span>
+                        <span className="truncate">{tx.merchant || tx.category_name || tr('未命名項目', 'Untitled', '無題')}</span>
                         {tx.tx_type && tx.tx_type !== 'expense' && (
                           <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${meta.badgeClass}`}>
                             {meta.label}

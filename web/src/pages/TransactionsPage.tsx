@@ -13,6 +13,8 @@ interface TransactionsPageProps {
   onOpenCSVImport?: () => void;
 }
 
+const PAGE_SIZE = 100;
+
 export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   refreshKey,
   categories,
@@ -20,9 +22,11 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   onEditTx,
   onOpenCSVImport,
 }) => {
-  const { t } = useI18n();
+  const { t, tr } = useI18n();
   const [txs, setTxs] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [query, setQuery] = useState('');
   const [tag, setTag] = useState('');
   const [month, setMonth] = useState('');
@@ -34,9 +38,21 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     let active = true;
     setLoading(true);
     api
-      .listTransactions({ month, category_id: categoryId, source, tx_type: txType, tag, q: query })
+      .listTransactions({
+        month,
+        category_id: categoryId,
+        source,
+        tx_type: txType,
+        tag,
+        q: query,
+        limit: PAGE_SIZE,
+        offset: 0,
+      })
       .then((res) => {
-        if (active) setTxs(res);
+        if (active) {
+          setTxs(res);
+          setHasMore(res.length === PAGE_SIZE);
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -45,6 +61,27 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
       active = false;
     };
   }, [month, categoryId, source, txType, tag, query, refreshKey]);
+
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const next = await api.listTransactions({
+        month,
+        category_id: categoryId,
+        source,
+        tx_type: txType,
+        tag,
+        q: query,
+        limit: PAGE_SIZE,
+        offset: txs.length,
+      });
+      setTxs((prev) => [...prev, ...next]);
+      setHasMore(next.length === PAGE_SIZE);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const netSpend = txs.reduce((sum, tx) => {
     if (tx.tx_type === 'income' || tx.tx_type === 'transfer') return sum;
@@ -76,7 +113,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
       if (!g) {
         const label =
           dateKey === 'unknown'
-            ? '未知日期'
+            ? tr('未知日期', 'Unknown Date', '日付不明')
             : dt.toLocaleDateString(undefined, {
                 year: 'numeric',
                 month: 'short',
@@ -101,8 +138,8 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
         <h1 className="text-xl font-bold text-white">{t('tx.title')}</h1>
         <div className="flex items-center gap-3">
           <span className="text-xs text-slate-400">
-            {txs.length} 筆 · 淨支出 {formatMoney(netSpend, displayCurrency)}
-            {incomeTotal > 0 ? ` · 收入 ${formatMoney(incomeTotal, displayCurrency)}` : ''}
+            {tr(`${txs.length} 筆`, `${txs.length} items`, `${txs.length} 件`)} · {tr('淨支出', 'Net Spend', '純支出')} {formatMoney(netSpend, displayCurrency)}
+            {incomeTotal > 0 ? ` · ${t('tx.type.income')} ${formatMoney(incomeTotal, displayCurrency)}` : ''}
           </span>
           {onOpenCSVImport && (
             <button
@@ -206,11 +243,11 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
       {/* List grouped by date */}
       {loading ? (
         <div className="p-8 text-center text-sm text-slate-500 rounded-2xl bg-slate-900 border border-slate-800">
-          載入中...
+          {tr('載入中...', 'Loading...', '読み込み中...')}
         </div>
       ) : txs.length === 0 ? (
         <div className="p-8 text-center text-sm text-slate-500 rounded-2xl bg-slate-900 border border-slate-800">
-          暫無符合條件嘅交易紀錄
+          {tr('暫無符合條件嘅交易紀錄', 'No matching transactions found', '条件に一致する取引はありません')}
         </div>
       ) : (
         <div className="space-y-3">
@@ -222,7 +259,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
               <div className="px-3.5 py-2 bg-slate-950/60 border-b border-slate-800/80 flex items-center justify-between text-xs">
                 <span className="font-medium text-slate-300">{group.label}</span>
                 <span className="text-slate-400 tabular-nums">
-                  {group.items.length} 筆
+                  {tr(`${group.items.length} 筆`, `${group.items.length} items`, `${group.items.length} 件`)}
                   {group.dayNetSpend !== 0 && (
                     <span className="ml-2 text-slate-300 font-medium">
                       {formatMoney(group.dayNetSpend, displayCurrency)}
@@ -232,7 +269,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
               </div>
               <div className="divide-y divide-slate-800/80">
                 {group.items.map((tx) => {
-                  const meta = getTxTypeMeta(tx.tx_type);
+                  const meta = getTxTypeMeta(tx.tx_type, t);
                   return (
                     <button
                       key={tx.id}
@@ -245,7 +282,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 text-sm font-semibold text-white truncate">
-                            <span className="truncate">{tx.merchant || tx.category_name || '未命名'}</span>
+                            <span className="truncate">{tx.merchant || tx.category_name || tr('未命名', 'Untitled', '無題')}</span>
                             {tx.tx_type && tx.tx_type !== 'expense' && (
                               <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${meta.badgeClass}`}>
                                 {meta.label}
@@ -266,7 +303,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
                             </span>
                             {tx.is_reconciled && (
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/15 text-[10px] text-sky-300">
-                                <CheckCircle2 className="w-2.5 h-2.5" /> 已對數
+                                <CheckCircle2 className="w-2.5 h-2.5" /> {tr('已對數', 'Reconciled', '照合済')}
                               </span>
                             )}
                             {(tx.tags || []).map((tg) => (
@@ -295,6 +332,20 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
               </div>
             </div>
           ))}
+          {hasMore && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={loadMore}
+                className="px-4 py-2 rounded-xl bg-slate-900 border border-slate-700 hover:border-emerald-500/50 text-xs font-medium text-slate-200 hover:text-emerald-300 disabled:opacity-50 transition"
+              >
+                {loadingMore
+                  ? tr('載入中...', 'Loading...', '読み込み中...')
+                  : tr('載入更多交易紀錄', 'Load More Transactions', 'さらに読み込む')}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -139,8 +139,11 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 	}
 
 	limit := f.Limit
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 {
 		limit = 200
+	}
+	if limit > 100000 {
+		limit = 100000
 	}
 
 	query := fmt.Sprintf(`
@@ -433,8 +436,11 @@ func (s *Store) ListRawEvents(ctx context.Context, f EventFilter) ([]domain.RawE
 	}
 
 	limit := f.Limit
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 {
 		limit = 200
+	}
+	if limit > 100000 {
+		limit = 100000
 	}
 
 	query := fmt.Sprintf(`
@@ -1210,18 +1216,23 @@ func (s *Store) ExportConfig(ctx context.Context) (*domain.ConfigExport, error) 
 	if err != nil {
 		return nil, err
 	}
+	recurringRules, err := s.ListRecurringRules(ctx)
+	if err != nil {
+		return nil, err
+	}
 	settings, err := s.GetAllSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return &domain.ConfigExport{
-		Version:     1,
-		ExportedAt:  time.Now().UTC(),
-		Categories:  cats,
-		Rules:       rules,
-		Channels:    channels,
-		CSVProfiles: csvProfiles,
-		Settings:    settings,
+		Version:        1,
+		ExportedAt:     time.Now().UTC(),
+		Categories:     cats,
+		Rules:          rules,
+		Channels:       channels,
+		CSVProfiles:    csvProfiles,
+		RecurringRules: recurringRules,
+		Settings:       settings,
 	}, nil
 }
 
@@ -1260,6 +1271,16 @@ func (s *Store) ImportConfig(ctx context.Context, cfg *domain.ConfigExport) erro
 		prof := p
 		if err := s.UpdateCSVProfile(ctx, &prof); errors.Is(err, ErrNotFound) {
 			if err := s.CreateCSVProfile(ctx, &prof); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+	}
+	for _, rec := range cfg.RecurringRules {
+		rule := rec
+		if err := s.UpdateRecurringRule(ctx, &rule); errors.Is(err, ErrNotFound) {
+			if err := s.CreateRecurringRule(ctx, &rule); err != nil {
 				return err
 			}
 		} else if err != nil {
@@ -1379,6 +1400,15 @@ func (s *Store) CreateRecurringRule(ctx context.Context, r *domain.RecurringRule
 	}
 	if r.NextRunDate == "" {
 		r.NextRunDate = time.Now().UTC().Format("2006-01-02")
+	}
+	if r.Frequency == "monthly" && r.DayOfMonth <= 0 {
+		if dt, err := time.Parse("2006-01-02", r.NextRunDate); err == nil {
+			d := dt.Day()
+			if d > 28 {
+				d = 28
+			}
+			r.DayOfMonth = d
+		}
 	}
 	if r.CreatedAt.IsZero() {
 		r.CreatedAt = time.Now().UTC()

@@ -43,14 +43,15 @@ type EmailInput struct {
 
 // ForceRecordInput allows rescuing any non-recorded RawEvent into a Transaction.
 type ForceRecordInput struct {
-	TxType        string  `json:"tx_type"`
-	Amount        float64 `json:"amount"`
-	Currency      string  `json:"currency"`
-	Merchant      string  `json:"merchant"`
-	CategoryID    string  `json:"category_id"`
-	PaymentMethod string  `json:"payment_method"`
-	OccurredAt    string  `json:"occurred_at"`
-	Note          string  `json:"note"`
+	TxType        string   `json:"tx_type"`
+	Amount        float64  `json:"amount"`
+	Currency      string   `json:"currency"`
+	Merchant      string   `json:"merchant"`
+	CategoryID    string   `json:"category_id"`
+	PaymentMethod string   `json:"payment_method"`
+	OccurredAt    string   `json:"occurred_at"`
+	Tags          []string `json:"tags"`
+	Note          string   `json:"note"`
 }
 
 // PushResult summarizes the outcome of processing an incoming push event.
@@ -334,11 +335,11 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 				dupTx = updatedTx
 			}
 			ev.Status = domain.EventStatusReconciled
-			ev.SkipReason = fmt.Sprintf("已與原有 %s 交易自動對數 (%s %.0f %s)", dupTx.Source, dupTx.Merchant, dupTx.Amount, dupTx.Currency)
+			ev.SkipReason = fmt.Sprintf("已與原有 %s 交易自動對數 (%s %s %s)", dupTx.Source, dupTx.Merchant, domain.FormatAmount(dupTx.Amount, dupTx.Currency), dupTx.Currency)
 			_ = p.store.UpdateRawEvent(ctx, ev)
 			p.notify(notify.NotificationEvent{
 				Type:        notify.EventReconciled,
-				Title:       fmt.Sprintf("🔗 自動對數成功：%s %.0f %s", dupTx.Merchant, dupTx.Amount, dupTx.Currency),
+				Title:       fmt.Sprintf("🔗 自動對數成功：%s %s %s", dupTx.Merchant, domain.FormatAmount(dupTx.Amount, dupTx.Currency), dupTx.Currency),
 				Message:     fmt.Sprintf("新來源 %s 已核對原有 %s 紀錄", in.Source, dupTx.Source),
 				Transaction: dupTx,
 				RawEvent:    ev,
@@ -347,12 +348,12 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 		}
 
 		ev.Status = domain.EventStatusDuplicate
-		ev.SkipReason = fmt.Sprintf("偵測到疑似重覆交易 (%s %s %.0f)", dupTx.Merchant, dupTx.Currency, dupTx.Amount)
+		ev.SkipReason = fmt.Sprintf("偵測到疑似重覆交易 (%s %s %s)", dupTx.Merchant, dupTx.Currency, domain.FormatAmount(dupTx.Amount, dupTx.Currency))
 		_ = p.store.UpdateRawEvent(ctx, ev)
 		p.notify(notify.NotificationEvent{
 			Type:        notify.EventDuplicate,
 			Title:       "🔁 偵測到重覆消費已略過",
-			Message:     fmt.Sprintf("%s %.0f %s (%s)", dupTx.Merchant, dupTx.Amount, dupTx.Currency, dupTx.OccurredAt.In(loc).Format("01/02 15:04")),
+			Message:     fmt.Sprintf("%s %s %s (%s)", dupTx.Merchant, domain.FormatAmount(dupTx.Amount, dupTx.Currency), dupTx.Currency, dupTx.OccurredAt.In(loc).Format("01/02 15:04")),
 			Transaction: dupTx,
 			RawEvent:    ev,
 		})
@@ -400,7 +401,7 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 
 	p.notify(notify.NotificationEvent{
 		Type:        notify.EventExpenseRecorded,
-		Title:       fmt.Sprintf("💸 已記帳 (%s)：%s %.0f %s", in.Source, tx.Merchant, tx.Amount, tx.Currency),
+		Title:       fmt.Sprintf("💸 已記帳 (%s)：%s %s %s", in.Source, tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
 		Message:     fmt.Sprintf("分類：%s %s\n付款：%s\n時間：%s", tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod, tx.OccurredAt.In(loc).Format("2006-01-02 15:04")),
 		Transaction: tx,
 		RawEvent:    ev,
@@ -447,6 +448,7 @@ func (p *Pipeline) ForceRecordEvent(ctx context.Context, eventID string, in Forc
 		PaymentMethod: strings.TrimSpace(in.PaymentMethod),
 		OccurredAt:    occurredAt,
 		Source:        ev.Source,
+		Tags:          domain.NormalizeTags(in.Tags),
 		Note:          strings.TrimSpace(in.Note),
 	}
 	if err := p.store.CreateTransaction(ctx, tx); err != nil {
@@ -463,7 +465,7 @@ func (p *Pipeline) ForceRecordEvent(ctx context.Context, eventID string, in Forc
 
 	p.notify(notify.NotificationEvent{
 		Type:        notify.EventExpenseRecorded,
-		Title:       fmt.Sprintf("✅ 已補記帳：%s %.0f %s", tx.Merchant, tx.Amount, tx.Currency),
+		Title:       fmt.Sprintf("✅ 已補記帳：%s %s %s", tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
 		Message:     fmt.Sprintf("分類：%s %s\n付款：%s", tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod),
 		Transaction: tx,
 		RawEvent:    ev,

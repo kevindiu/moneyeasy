@@ -10,18 +10,10 @@ interface InboxPageProps {
   apiKey: string;
   defaultCurrency: string;
   categories: Category[];
+  initialStatus?: '' | RawEventStatus;
   onRescueEvent: (event: RawEvent, prefill: QuickAddInitialData) => void;
   onRefresh: () => void;
 }
-
-const STATUS_TABS: { key: '' | RawEventStatus; label: string }[] = [
-  { key: '', label: '全部' },
-  { key: 'needs_review', label: '待確認' },
-  { key: 'skipped', label: '已略過 (Skipped)' },
-  { key: 'reconciled', label: '已對數' },
-  { key: 'duplicate', label: '重覆' },
-  { key: 'recorded', label: '已記帳' },
-];
 
 function statusBadge(status: RawEventStatus) {
   switch (status) {
@@ -40,20 +32,20 @@ function statusBadge(status: RawEventStatus) {
   }
 }
 
-function statusLabel(status: RawEventStatus): string {
+function statusLabel(status: RawEventStatus, tr: (zh: string, en: string, ja?: string) => string): string {
   switch (status) {
     case 'recorded':
-      return '已記帳';
+      return tr('已記帳', 'Recorded', '記帳済');
     case 'reconciled':
-      return '已對數';
+      return tr('已對數', 'Reconciled', '照合済');
     case 'skipped':
-      return '已略過';
+      return tr('已略過', 'Skipped', 'スキップ');
     case 'duplicate':
-      return '重覆';
+      return tr('重覆', 'Duplicate', '重複');
     case 'needs_review':
-      return '待確認';
+      return tr('待確認', 'Needs Review', '要確認');
     default:
-      return '處理中';
+      return tr('處理中', 'Pending', '処理中');
   }
 }
 
@@ -62,11 +54,24 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   apiKey,
   defaultCurrency,
   categories,
+  initialStatus = '',
   onRescueEvent,
   onRefresh,
 }) => {
-  const { t } = useI18n();
-  const [statusFilter, setStatusFilter] = useState<'' | RawEventStatus>('');
+  const { t, tr } = useI18n();
+  const statusTabs: { key: '' | RawEventStatus; label: string }[] = [
+    { key: '', label: tr('全部', 'All', 'すべて') },
+    { key: 'needs_review', label: tr('待確認', 'Needs Review', '要確認') },
+    { key: 'skipped', label: tr('已略過', 'Skipped', 'スキップ') },
+    { key: 'reconciled', label: tr('已對數', 'Reconciled', '照合済') },
+    { key: 'duplicate', label: tr('重覆', 'Duplicate', '重複') },
+    { key: 'recorded', label: tr('已記帳', 'Recorded', '記帳済') },
+  ];
+  const [statusFilter, setStatusFilter] = useState<'' | RawEventStatus>(initialStatus);
+
+  useEffect(() => {
+    setStatusFilter(initialStatus);
+  }, [initialStatus]);
   const [events, setEvents] = useState<RawEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -118,10 +123,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
               title: simTitle,
               body: simBody,
             });
-      setSimMsg(`處理完成：狀態 = ${res.event.status}${res.event.skip_reason ? ` (${res.event.skip_reason})` : ''}`);
+      setSimMsg(
+        tr(
+          `處理完成：狀態 = ${res.event.status}${res.event.skip_reason ? ` (${res.event.skip_reason})` : ''}`,
+          `Done: status = ${res.event.status}${res.event.skip_reason ? ` (${res.event.skip_reason})` : ''}`,
+          `完了：ステータス = ${res.event.status}${res.event.skip_reason ? ` (${res.event.skip_reason})` : ''}`,
+        ),
+      );
       onRefresh();
     } catch (err) {
-      setSimMsg(`失敗：${err instanceof Error ? err.message : 'unknown error'}`);
+      setSimMsg(`${tr('失敗', 'Failed', '失敗')}: ${err instanceof Error ? err.message : 'unknown error'}`);
     } finally {
       setSimSending(false);
     }
@@ -136,18 +147,18 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     const kw = blacklistKeyword.trim();
     if (!kw) return;
     await api.createRule({
-      name: `快速黑名單: ${kw}`,
+      name: `${tr('快速黑名單', 'Quick Blacklist', 'クイックブラックリスト')}: ${kw}`,
       scope: ev.source === 'email' ? 'email' : ev.source === 'push' ? 'push' : 'all',
       rule_type: 'keyword_blacklist',
       pattern: kw,
       match_type: 'contains',
       priority: 15,
       enabled: true,
-      action: { reason: '從 Inbox 一鍵加入黑名單' },
+      action: { reason: tr('從 Inbox 一鍵加入黑名單', 'Quick blacklisted from Inbox', '受信ボックスから追加') },
     });
     setBlacklistEvId(null);
     setBlacklistKeyword('');
-    setNotice(`✅ 已將「${kw}」加入關鍵字黑名單`);
+    setNotice(tr(`✅ 已將「${kw}」加入關鍵字黑名單`, `✅ Added "${kw}" to keyword blacklist`, `✅ 「${kw}」をブラックリストに追加しました`));
     setTimeout(() => setNotice(''), 3000);
   };
 
@@ -184,7 +195,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('刪除呢條原始事件紀錄？')) return;
+    if (!confirm(tr('刪除呢條原始事件紀錄？', 'Delete this raw event?', 'このイベントを削除しますか？'))) return;
     await api.deleteEvent(id);
     onRefresh();
   };
@@ -201,7 +212,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-emerald-300 border border-slate-700"
         >
           <Send className="w-3.5 h-3.5" />
-          測試 Push / Email 模擬器
+          {tr('測試 Push / Email 模擬器', 'Push / Email Simulator', 'Push / メールシミュレーター')}
         </button>
       </div>
 
@@ -218,7 +229,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           className="p-4 rounded-2xl bg-slate-900 border border-emerald-500/30 space-y-3"
         >
           <div className="flex items-center justify-between">
-            <div className="text-sm font-semibold text-emerald-300">測試 Push / Email Pipeline</div>
+            <div className="text-sm font-semibold text-emerald-300">
+              {tr('測試 Push / Email Pipeline', 'Test Push / Email Pipeline', 'Push / メールパイプラインテスト')}
+            </div>
             <div className="flex gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
               <button
                 type="button"
@@ -253,7 +266,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label className="block text-xs text-slate-400 mb-1">
-                {simType === 'email' ? '寄件人 (From)' : 'App 名稱'}
+                {simType === 'email' ? tr('寄件人 (From)', 'Sender (From)', '差出人 (From)') : tr('App 名稱', 'App Name', 'アプリ名')}
               </label>
               <input
                 type="text"
@@ -264,7 +277,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">
-                {simType === 'email' ? '電郵主旨 (Subject)' : '通知標題'}
+                {simType === 'email' ? tr('電郵主旨 (Subject)', 'Subject', '件名') : tr('通知標題', 'Notification Title', '通知タイトル')}
               </label>
               <input
                 type="text"
@@ -276,7 +289,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           </div>
           <div>
             <label className="block text-xs text-slate-400 mb-1">
-              {simType === 'email' ? '電郵內容' : '通知內容'}
+              {simType === 'email' ? tr('電郵內容', 'Email Body', 'メール本文') : tr('通知內容', 'Notification Body', '通知本文')}
             </label>
             <textarea
               rows={2}
@@ -295,7 +308,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 }}
                 className="text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"
               >
-                填入廣告範例
+                {tr('填入廣告範例', 'Fill Promo Sample', '広告サンプルを入力')}
               </button>
               <button
                 type="button"
@@ -305,7 +318,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 }}
                 className="text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"
               >
-                填入消費範例
+                {tr('填入消費範例', 'Fill Expense Sample', '支出サンプルを入力')}
               </button>
             </div>
             <button
@@ -313,7 +326,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
               disabled={simSending}
               className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 disabled:opacity-50"
             >
-              {simSending ? '發送中...' : simType === 'email' ? '發送測試 Email' : '發送測試 Push'}
+              {simSending
+                ? tr('發送中...', 'Sending...', '送信中...')
+                : simType === 'email'
+                  ? tr('發送測試 Email', 'Send Test Email', 'テストメール送信')
+                  : tr('發送測試 Push', 'Send Test Push', 'テストPush送信')}
             </button>
           </div>
           {simMsg && <div className="text-xs text-sky-300 bg-sky-500/10 p-2.5 rounded-lg">{simMsg}</div>}
@@ -322,17 +339,17 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
       {/* Status Filter Tabs */}
       <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {STATUS_TABS.map((t) => (
+        {statusTabs.map((tabItem) => (
           <button
-            key={t.key || 'all'}
-            onClick={() => setStatusFilter(t.key)}
+            key={tabItem.key || 'all'}
+            onClick={() => setStatusFilter(tabItem.key)}
             className={`px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap border transition ${
-              statusFilter === t.key
+              statusFilter === tabItem.key
                 ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
                 : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
             }`}
           >
-            {t.label}
+            {tabItem.label}
           </button>
         ))}
       </div>
@@ -341,11 +358,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       <div className="space-y-2.5">
         {loading ? (
           <div className="p-8 text-center text-sm text-slate-500 bg-slate-900 rounded-2xl border border-slate-800">
-            載入中...
+            {tr('載入中...', 'Loading...', '読み込み中...')}
           </div>
         ) : events.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500 bg-slate-900 rounded-2xl border border-slate-800">
-            呢個分類暫時無事件紀錄
+            {tr('呢個分類暫時無事件紀錄', 'No events in this category yet', 'このカテゴリのイベントはありません')}
           </div>
         ) : (
           events.map((ev) => {
@@ -361,7 +378,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       <span
                         className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${statusBadge(ev.status)}`}
                       >
-                        {statusLabel(ev.status)}
+                        {statusLabel(ev.status, tr)}
                       </span>
                       <span className="text-xs font-semibold text-slate-200">
                         {ev.app_name || ev.source}
@@ -374,7 +391,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       )}
                     </div>
                     {ev.skip_reason && (
-                      <div className="text-xs text-amber-300/90">原因：{ev.skip_reason}</div>
+                      <div className="text-xs text-amber-300/90">{tr('原因', 'Reason', '理由')}: {ev.skip_reason}</div>
                     )}
                     <div className="text-xs text-slate-300 line-clamp-2 break-all">
                       {ev.raw_payload}
@@ -388,16 +405,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 text-xs font-medium border border-emerald-500/30"
                       >
                         <PlusCircle className="w-3.5 h-3.5" />
-                        補記
+                        {tr('補記', 'Rescue', '記帳')}
                       </button>
                     ) : (
                       <span className="flex items-center gap-1 text-xs text-emerald-400 px-2 py-1">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        {ev.status === 'reconciled' ? '已對數' : '已入帳'}
+                        {ev.status === 'reconciled' ? tr('已對數', 'Reconciled', '照合済') : tr('已入帳', 'Recorded', '記帳済')}
                       </span>
                     )}
                     <button
-                      title="加入關鍵字黑名單"
+                      title={tr('加入關鍵字黑名單', 'Add to keyword blacklist', 'ブラックリストに追加')}
                       onClick={() => openInlineBlacklist(ev)}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-amber-300 hover:bg-slate-800"
                     >
@@ -430,7 +447,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                           submitInlineBlacklist(ev);
                         }
                       }}
-                      placeholder="輸入要自動略過嘅關鍵字..."
+                      placeholder={tr('輸入要自動略過嘅關鍵字...', 'Enter keyword to auto-skip...', '自動スキップするキーワードを入力...')}
                       className="flex-1 min-w-40 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
                     />
                     <button
@@ -438,14 +455,14 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       onClick={() => submitInlineBlacklist(ev)}
                       className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-semibold text-xs hover:bg-amber-400"
                     >
-                      加入黑名單
+                      {tr('加入黑名單', 'Add Blacklist', '追加')}
                     </button>
                     <button
                       type="button"
                       onClick={() => setBlacklistEvId(null)}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs hover:bg-slate-700"
                     >
-                      取消
+                      {tr('取消', 'Cancel', 'キャンセル')}
                     </button>
                   </div>
                 )}
@@ -453,7 +470,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 {isOpen && (
                   <div className="pt-2 border-t border-slate-800 space-y-2 text-xs">
                     <div>
-                      <div className="text-slate-400 mb-1">原始 Payload：</div>
+                      <div className="text-slate-400 mb-1">{tr('原始 Payload：', 'Raw Payload:', '生ペイロード:')}</div>
                       <pre className="p-2.5 rounded-xl bg-slate-950 text-slate-300 overflow-x-auto whitespace-pre-wrap break-all">
                         {ev.raw_payload}
                       </pre>
@@ -461,7 +478,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     {ev.llm_result_json && (
                       <div>
                         <div className="text-slate-400 mb-1">
-                          LLM 輸出（Confidence: {ev.confidence.toFixed(2)}）：
+                          {tr('LLM 輸出', 'LLM Output', 'LLM 出力')} (Confidence: {ev.confidence.toFixed(2)}):
                         </div>
                         <pre className="p-2.5 rounded-xl bg-slate-950 text-emerald-300 overflow-x-auto whitespace-pre-wrap break-all">
                           {ev.llm_result_json}

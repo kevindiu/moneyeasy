@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   Bot,
   CalendarClock,
   ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   FileSpreadsheet,
@@ -67,12 +69,12 @@ type SettingsTab =
   | 'backup';
 
 const ALL_EVENTS = [
-  { id: 'expense.recorded', label: '記帳成功 (Recorded)' },
-  { id: 'event.reconciled', label: '自動對數成功 (Reconciled)' },
-  { id: 'event.skipped', label: '略過通知 (Skipped)' },
-  { id: 'event.duplicate', label: '重覆攔截 (Duplicate)' },
-  { id: 'event.needs_review', label: '待人工確認 (Needs Review)' },
-  { id: 'csv.imported', label: 'CSV 匯入完成 (CSV Imported)' },
+  { id: 'expense.recorded', zh: '記帳成功 (Recorded)', en: 'Expense Recorded', ja: '記帳完了 (Recorded)' },
+  { id: 'event.reconciled', zh: '自動對數成功 (Reconciled)', en: 'Auto Reconciled', ja: '自動照合 (Reconciled)' },
+  { id: 'event.skipped', zh: '略過通知 (Skipped)', en: 'Event Skipped', ja: 'スキップ通知 (Skipped)' },
+  { id: 'event.duplicate', zh: '重覆攔截 (Duplicate)', en: 'Duplicate Blocked', ja: '重複ブロック (Duplicate)' },
+  { id: 'event.needs_review', zh: '待人工確認 (Needs Review)', en: 'Needs Review', ja: '要確認 (Needs Review)' },
+  { id: 'csv.imported', zh: 'CSV 匯入完成 (CSV Imported)', en: 'CSV Imported', ja: 'CSV取込完了 (CSV Imported)' },
 ];
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
@@ -81,8 +83,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   appVersion,
   onRefreshAll,
 }) => {
-  const { lang, setLang, t } = useI18n();
+  const { lang, setLang, t, tr } = useI18n();
   const [tab, setTab] = useState<SettingsTab>('general');
+  const [mobileShowMenu, setMobileShowMenu] = useState(true);
   const [msg, setMsg] = useState('');
 
   // General
@@ -279,9 +282,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       await api.applyRegionPreset(preset.id, true);
       await loadRulesAndChannels();
       onRefreshAll();
-      flash(`✅ 已套用「${preset.name}」預設包（貨幣・時區・付款方式・CSV 格式）`);
+      flash(tr(`✅ 已套用「${preset.name}」預設包（貨幣・時區・付款方式・CSV 格式）`, `✅ Applied "${preset.name}" preset`, `✅ 「${preset.name}」プリセットを適用しました`));
     } catch (err) {
-      flash(`❌ 套用失敗：${(err as Error).message}`);
+      flash(`${tr('❌ 套用失敗：', '❌ Failed to apply: ', '❌ 適用に失敗: ')}${(err as Error).message}`);
     } finally {
       setApplyingPreset(null);
     }
@@ -299,7 +302,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       payment_methods,
     });
     onRefreshAll();
-    flash('✅ 已儲存一般設定');
+    flash(tr('✅ 已儲存一般設定', '✅ General settings saved', '✅ 基本設定を保存しました'));
   };
 
   const addCategory = async (e: React.FormEvent) => {
@@ -315,7 +318,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setNewCatName('');
     setNewCatBudget('');
     onRefreshAll();
-    flash('✅ 已新增分類');
+    flash(tr('✅ 已新增分類', '✅ Category added', '✅ カテゴリを追加しました'));
   };
 
   const startEditCategoryBudget = (c: Category) => {
@@ -329,11 +332,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     await api.updateCategory(c.id, { ...c, budget_monthly: budget });
     setEditingBudgetCatId(null);
     onRefreshAll();
-    flash('✅ 已更新分類預算');
+    flash(tr('✅ 已更新分類預算', '✅ Category budget updated', '✅ カテゴリ予算を更新しました'));
   };
 
   const removeCategory = async (id: string) => {
-    if (!confirm('確定刪除此分類？')) return;
+    if (!confirm(tr('確定刪除此分類？', 'Delete this category?', 'このカテゴリを削除しますか？'))) return;
     await api.deleteCategory(id);
     onRefreshAll();
   };
@@ -342,7 +345,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     e.preventDefault();
     await api.updateLLMSettings(llm);
     onRefreshAll();
-    flash('✅ 已儲存 LLM 設定');
+    flash(tr('✅ 已儲存 LLM 設定', '✅ LLM settings saved', '✅ LLM設定を保存しました'));
   };
 
   const testLLMConnection = async () => {
@@ -362,7 +365,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     e.preventDefault();
     await api.updateLLMSettings(llm);
     onRefreshAll();
-    flash('✅ 已儲存 AI Prompt 設定');
+    flash(tr('✅ 已儲存 AI Prompt 設定', '✅ AI Prompts saved', '✅ AIプロンプトを保存しました'));
   };
 
   const resetLLMPrompts = async () => {
@@ -375,9 +378,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         csv_categorize_system_prompt: defaults.csv_categorize_system_prompt,
         csv_detect_system_prompt: defaults.csv_detect_system_prompt,
       });
-      flash('↩️ 已載入預設系統 Prompt（記得按「儲存 Prompt 設定」）');
+      flash(tr('↩️ 已載入預設系統 Prompt（記得按「儲存 Prompt 設定」）', '↩️ Loaded default prompts (click Save to apply)', '↩️ デフォルトプロンプトを読み込みました（保存を押してください）'));
     } catch (err) {
-      flash(`❌ 讀取預設 Prompt 失敗: ${(err as Error).message}`);
+      flash(`${tr('❌ 讀取預設 Prompt 失敗: ', '❌ Failed to load defaults: ', '❌ 読込失敗: ')}${(err as Error).message}`);
     }
   };
 
@@ -385,7 +388,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     e.preventDefault();
     await api.updateDedupSettings(dedup);
     onRefreshAll();
-    flash('✅ 已儲存去重設定');
+    flash(tr('✅ 已儲存去重設定', '✅ Dedup settings saved', '✅ 重複検知設定を保存しました'));
   };
 
   const buildEmailPayload = () => ({
@@ -406,16 +409,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     e.preventDefault();
     await api.updateEmailSettings(buildEmailPayload());
     onRefreshAll();
-    flash('✅ 已儲存 Email / IMAP 設定');
+    flash(tr('✅ 已儲存 Email / IMAP 設定', '✅ Email / IMAP settings saved', '✅ メール / IMAP設定を保存しました'));
   };
 
   const testIMAP = async () => {
     setImapBusy(true);
     try {
       await api.testEmailIMAP(buildEmailPayload());
-      flash('✅ IMAP 連線及登入成功！');
+      flash(tr('✅ IMAP 連線及登入成功！', '✅ IMAP connection succeeded!', '✅ IMAP接続に成功しました！'));
     } catch (err) {
-      flash(`❌ IMAP 連線失敗：${err instanceof Error ? err.message : 'unknown'}`);
+      flash(`${tr('❌ IMAP 連線失敗：', '❌ IMAP connection failed: ', '❌ IMAP接続失敗: ')}${err instanceof Error ? err.message : 'unknown'}`);
     } finally {
       setImapBusy(false);
     }
@@ -427,9 +430,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       await api.updateEmailSettings(buildEmailPayload());
       const res = await api.syncEmailNow();
       onRefreshAll();
-      flash(`✅ 同步完成，處理左 ${res.processed} 封新 Email`);
+      flash(tr(`✅ 同步完成，處理左 ${res.processed} 封新 Email`, `✅ Sync complete: processed ${res.processed} email(s)`, `✅ 同期完了：${res.processed} 件のメールを処理しました`));
     } catch (err) {
-      flash(`❌ 同步失敗：${err instanceof Error ? err.message : 'unknown'}`);
+      flash(`${tr('❌ 同步失敗：', '❌ Sync failed: ', '❌ 同期失敗: ')}${err instanceof Error ? err.message : 'unknown'}`);
     } finally {
       setImapBusy(false);
     }
@@ -441,10 +444,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (editingCSVId) {
       await api.updateCSVProfile(editingCSVId, newCSV);
       setEditingCSVId(null);
-      flash('✅ 已更新 CSV Profile');
+      flash(tr('✅ 已更新 CSV Profile', '✅ CSV template updated', '✅ CSVテンプレートを更新しました'));
     } else {
       await api.createCSVProfile(newCSV);
-      flash('✅ 已新增 CSV Profile');
+      flash(tr('✅ 已新增 CSV Profile', '✅ CSV template added', '✅ CSVテンプレートを追加しました'));
     }
     setNewCSV(emptyCSVForm());
     await loadRulesAndChannels();
@@ -560,7 +563,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     e.preventDefault();
     await api.updateReportSettings(reportCfg);
     onRefreshAll();
-    flash('✅ 已儲存日/週/月報排程設定');
+    flash(tr('✅ 已儲存日/週/月報排程設定', '✅ Report schedules saved', '✅ レポート設定を保存しました'));
   };
 
   const handlePreviewReport = async (period: 'daily' | 'weekly' | 'monthly') => {
@@ -569,7 +572,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       const res = await api.previewReport(period, reportCfg[period].use_ai_summary);
       setReportPreview(res);
     } catch (err) {
-      flash(`❌ 預覽失敗：${err instanceof Error ? err.message : 'unknown'}`);
+      flash(`${tr('❌ 預覽失敗：', '❌ Preview failed: ', '❌ プレビュー失敗: ')}${err instanceof Error ? err.message : 'unknown'}`);
     } finally {
       setReportBusy(false);
     }
@@ -579,9 +582,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     try {
       const res = await api.getDefaultReportTemplate();
       setReportCfg({ ...reportCfg, template: res.template });
-      flash('↩️ 已載入預設報告模板（記得按「儲存所有報告排程設定」）');
+      flash(tr('↩️ 已載入預設報告模板（記得按「儲存所有報告排程設定」）', '↩️ Default report template loaded (click Save to apply)', '↩️ デフォルトテンプレートを読み込みました（保存を押してください）'));
     } catch (err) {
-      flash(`❌ 讀取預設模板失敗：${(err as Error).message}`);
+      flash(`${tr('❌ 讀取預設模板失敗：', '❌ Failed to load template: ', '❌ 読込失敗: ')}${(err as Error).message}`);
     }
   };
 
@@ -589,6 +592,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     e.preventDefault();
     const amt = Number(newRec.amount);
     if (!newRec.name.trim() || !amt || amt <= 0) return;
+    const nextRunDate = newRec.next_run_date || new Date().toISOString().slice(0, 10);
+    const parsedDay = Number(nextRunDate.slice(8, 10));
+    const derivedDayOfMonth =
+      !Number.isNaN(parsedDay) && parsedDay >= 1 ? Math.min(28, parsedDay) : 1;
     const payload = {
       name: newRec.name.trim(),
       tx_type: newRec.tx_type,
@@ -604,17 +611,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       note: newRec.note.trim(),
       frequency: newRec.frequency,
       day_of_week: Number(newRec.day_of_week) || 1,
-      day_of_month: Number(newRec.day_of_month) || 1,
-      next_run_date: newRec.next_run_date || new Date().toISOString().slice(0, 10),
+      day_of_month: derivedDayOfMonth,
+      next_run_date: nextRunDate,
     };
     if (editingRecId) {
       const cur = recurringRules.find((x) => x.id === editingRecId);
       await api.updateRecurring(editingRecId, { ...payload, enabled: cur?.enabled ?? true });
       setEditingRecId(null);
-      flash('✅ 已更新固定帳單');
+      flash(tr('✅ 已更新固定帳單', '✅ Recurring rule updated', '✅ 定期取引を更新しました'));
     } else {
       await api.createRecurring({ ...payload, enabled: true });
-      flash('✅ 已新增固定帳單');
+      flash(tr('✅ 已新增固定帳單', '✅ Recurring rule added', '✅ 定期取引を追加しました'));
     }
     setNewRec(emptyRecForm());
     await loadRulesAndChannels();
@@ -652,13 +659,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     const res = await api.runRecurringNow();
     await loadRulesAndChannels();
     onRefreshAll();
-    flash(`🔁 已執行到期固定帳單：新增 ${res.created_count} 筆交易`);
+    flash(tr(`🔁 已執行到期固定帳單：新增 ${res.created_count} 筆交易`, `🔁 Ran due recurring rules: created ${res.created_count} transaction(s)`, `🔁 期限到来分を実行：${res.created_count} 件作成しました`));
   };
 
   const handleSendReportNow = async (period: 'daily' | 'weekly' | 'monthly') => {
     const chIds = reportCfg[period].channel_ids || [];
     if (chIds.length === 0) {
-      flash('❌ 請先為呢份報告揀選至少一個通知 Channel');
+      flash(tr('❌ 請先為呢份報告揀選至少一個通知 Channel', '❌ Please select at least one notification target', '❌ 通知ターゲットを1つ以上選択してください'));
       return;
     }
     setReportBusy(true);
@@ -666,9 +673,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       await api.updateReportSettings(reportCfg);
       const res = await api.sendReportNow(period, chIds, reportCfg[period].use_ai_summary);
       setReportPreview(res);
-      flash('✅ 報告已發送到指定 Channel！');
+      flash(tr('✅ 報告已發送到指定 Channel！', '✅ Report sent to selected targets!', '✅ レポートを送信しました！'));
     } catch (err) {
-      flash(`❌ 發送失敗：${err instanceof Error ? err.message : 'unknown'}`);
+      flash(`${tr('❌ 發送失敗：', '❌ Send failed: ', '❌ 送信失敗: ')}${err instanceof Error ? err.message : 'unknown'}`);
     } finally {
       setReportBusy(false);
     }
@@ -888,25 +895,43 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       )}
 
-      {/* Mobile Section Selector */}
-      <div className="lg:hidden">
-        <select
-          aria-label={t('settings.title')}
-          value={tab}
-          onChange={(e) => setTab(e.target.value as SettingsTab)}
-          className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm font-medium text-white focus:outline-none focus:border-emerald-500"
-        >
-          {navGroups.map((g) => (
-            <optgroup key={g.groupLabel} label={g.groupLabel}>
-              {g.items.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </optgroup>
+      {/* Mobile Grouped Menu List (replaces dropdown) */}
+      {mobileShowMenu && (
+        <div className="lg:hidden space-y-4">
+          {navGroups.map((group) => (
+            <div key={group.groupLabel} className="space-y-1.5">
+              <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                {group.groupLabel}
+              </div>
+              <div className="rounded-2xl bg-slate-900 border border-slate-800 divide-y divide-slate-800/80 overflow-hidden">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = tab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setTab(item.id);
+                        setMobileShowMenu(false);
+                      }}
+                      className="w-full flex items-center justify-between px-4 py-3 text-sm font-medium text-left hover:bg-slate-800/50 active:bg-slate-800 transition"
+                    >
+                      <span className={`flex items-center gap-3 ${active ? 'text-emerald-300' : 'text-slate-200'}`}>
+                        <span className={`w-8 h-8 rounded-xl flex items-center justify-center ${active ? 'bg-emerald-500/15 text-emerald-400' : 'bg-slate-800/80 text-slate-400'}`}>
+                          <Icon className="w-4 h-4" />
+                        </span>
+                        <span>{item.label}</span>
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           ))}
-        </select>
-      </div>
+        </div>
+      )}
 
       {/* 2-Column Grouped Settings Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-[220px_1fr] gap-6 items-start">
@@ -924,7 +949,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setTab(item.id)}
+                    onClick={() => {
+                      setTab(item.id);
+                      setMobileShowMenu(false);
+                    }}
                     className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-left transition ${
                       active
                         ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
@@ -941,12 +969,30 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </aside>
 
         {/* Active Settings Content Panel */}
-        <div className="min-w-0 space-y-4">
+        <div className={`min-w-0 space-y-4 ${mobileShowMenu ? 'hidden lg:block' : 'block'}`}>
           {activeNavItem && (
-            <div className="hidden lg:flex items-center gap-2 pb-1 border-b border-slate-800/80">
-              <activeNavItem.icon className="w-4 h-4 text-emerald-400" />
-              <h2 className="text-base font-semibold text-white">{activeNavItem.label}</h2>
-            </div>
+            <>
+              {/* Mobile Back Bar */}
+              <div className="lg:hidden flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                <button
+                  type="button"
+                  onClick={() => setMobileShowMenu(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 hover:text-emerald-300"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  {t('settings.title')}
+                </button>
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-white">
+                  <activeNavItem.icon className="w-4 h-4 text-emerald-400" />
+                  <span>{activeNavItem.label}</span>
+                </div>
+              </div>
+              {/* Desktop Section Header */}
+              <div className="hidden lg:flex items-center gap-2 pb-1 border-b border-slate-800/80">
+                <activeNavItem.icon className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-base font-semibold text-white">{activeNavItem.label}</h2>
+              </div>
+            </>
           )}
 
       {/* 1. General & Currency */}
@@ -957,10 +1003,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Globe className="w-4 h-4 text-emerald-400" />
-                  <h2 className="text-sm font-semibold text-white">地區預設包 (Region Presets)</h2>
+                  <h2 className="text-sm font-semibold text-white">{tr('地區預設包 (Region Presets)', 'Region Presets', '地域プリセット')}</h2>
                 </div>
                 <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <span>一鍵切換貨幣 / 時區 / 付款方式</span>
+                  <span>{tr('一鍵切換貨幣 / 時區 / 付款方式', 'One-click currency / timezone / payment methods', '通貨・タイムゾーン・支払方法を一括設定')}</span>
                   <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" />
                 </div>
               </summary>
@@ -988,7 +1034,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         onClick={() => applyPreset(p)}
                         className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 text-xs font-semibold hover:bg-emerald-500/30 disabled:opacity-50"
                       >
-                        {applyingPreset === p.id ? '套用中...' : '一鍵套用'}
+                        {applyingPreset === p.id ? tr('套用中...', 'Applying...', '適用中...') : tr('一鍵套用', 'Apply', '適用')}
                       </button>
                     </div>
                   );
@@ -1001,7 +1047,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             onSubmit={saveGeneral}
             className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
           >
-            <h2 className="text-sm font-semibold text-white">基本參數</h2>
+            <h2 className="text-sm font-semibold text-white">{tr('基本參數', 'General Settings', '基本設定')}</h2>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-xs text-slate-400 mb-1">{t('settings.language')}</label>
@@ -1018,7 +1064,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs text-slate-400 mb-1">預設貨幣</label>
+                <label className="block text-xs text-slate-400 mb-1">{tr('預設貨幣', 'Default Currency', 'デフォルト通貨')}</label>
                 <input
                   type="text"
                   value={currency}
@@ -1027,7 +1073,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-400 mb-1">時區 (IANA Timezone)</label>
+                <label className="block text-xs text-slate-400 mb-1">{tr('時區 (IANA Timezone)', 'Timezone (IANA)', 'タイムゾーン (IANA)')}</label>
                 <input
                   type="text"
                   value={timezone}
@@ -1037,7 +1083,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </div>
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">付款方式清單（逗號分隔）</label>
+              <label className="block text-xs text-slate-400 mb-1">{tr('付款方式清單（逗號分隔）', 'Payment Methods (comma-separated)', '支払方法リスト（カンマ区切り）')}</label>
               <input
                 type="text"
                 value={pmInput}
@@ -1049,7 +1095,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               type="submit"
               className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 transition"
             >
-              儲存基本設定
+              {tr('儲存基本設定', 'Save General Settings', '基本設定を保存')}
             </button>
           </form>
         </div>
@@ -1059,7 +1105,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {tab === 'categories' && (
         <div className="space-y-4">
           <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-            <h2 className="text-sm font-semibold text-white">支出分類與每月預算</h2>
+            <h2 className="text-sm font-semibold text-white">{tr('支出分類與每月預算', 'Categories & Monthly Budgets', 'カテゴリ・月間予算')}</h2>
             <form onSubmit={addCategory} className="flex flex-wrap gap-2">
               <input
                 type="text"
@@ -1070,14 +1116,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               />
               <input
                 type="text"
-                placeholder="分類名稱 (e.g. 咖啡)"
+                placeholder={tr('分類名稱 (e.g. 咖啡)', 'Category name (e.g. Coffee)', 'カテゴリ名 (例: カフェ)')}
                 value={newCatName}
                 onChange={(e) => setNewCatName(e.target.value)}
                 className="flex-1 min-w-36 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
               <input
                 type="number"
-                placeholder="月預算 (可留空)"
+                placeholder={tr('月預算 (可留空)', 'Monthly budget (optional)', '月間予算 (任意)')}
                 value={newCatBudget}
                 onChange={(e) => setNewCatBudget(e.target.value)}
                 className="w-32 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1092,7 +1138,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 type="submit"
                 className="flex items-center gap-1 px-3.5 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs"
               >
-                <Plus className="w-4 h-4" /> 新增
+                <Plus className="w-4 h-4" /> {tr('新增', 'Add', '追加')}
               </button>
             </form>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1108,7 +1154,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       <span className="text-sm text-slate-200 truncate">{c.name}</span>
                       {c.budget_monthly > 0 && editingBudgetCatId !== c.id && (
                         <span className="text-[11px] text-slate-400">
-                          (預算 {c.budget_monthly.toLocaleString()})
+                          ({tr('預算', 'Budget', '予算')} {c.budget_monthly.toLocaleString()})
                         </span>
                       )}
                     </div>
@@ -1118,7 +1164,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         onClick={() => startEditCategoryBudget(c)}
                         className="px-2 py-0.5 rounded text-[11px] bg-slate-800 text-slate-300 hover:text-white"
                       >
-                        預算
+                        {tr('預算', 'Budget', '予算')}
                       </button>
                       <button
                         onClick={() => removeCategory(c.id)}
@@ -1142,7 +1188,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                             saveCategoryBudget(c);
                           }
                         }}
-                        placeholder="0 = 不設上限"
+                        placeholder={tr('0 = 不設上限', '0 = No limit', '0 = 上限なし')}
                         className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
                       />
                       <button
@@ -1150,14 +1196,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         onClick={() => saveCategoryBudget(c)}
                         className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-[11px] hover:bg-emerald-400"
                       >
-                        儲存
+                        {tr('儲存', 'Save', '保存')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingBudgetCatId(null)}
                         className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] hover:bg-slate-700"
                       >
-                        取消
+                        {tr('取消', 'Cancel', 'キャンセル')}
                       </button>
                     </div>
                   )}
@@ -1172,9 +1218,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {tab === 'backup' && (
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
           <div>
-            <h2 className="text-sm font-semibold text-white">設定及規則備份 (Export / Import JSON)</h2>
+            <h2 className="text-sm font-semibold text-white">{tr('設定及規則備份 (Export / Import JSON)', 'Backup & Restore Config (JSON)', '設定・ルールのバックアップ (JSON)')}</h2>
             <p className="text-xs text-slate-400 mt-1">
-              匯出或還原所有分類、規則、通知目標、CSV 格式與系統設定（唔包含交易明細，交易明細請到「交易紀錄」匯出 CSV）。
+              {tr(
+                '匯出或還原所有分類、規則、通知目標、CSV 格式與系統設定（唔包含交易明細，交易明細請到「交易紀錄」匯出 CSV）。',
+                'Export or restore all categories, rules, notification targets, CSV profiles, and system settings (excludes transactions; export transactions as CSV from the Transactions page).',
+                'カテゴリ、ルール、通知先、CSVテンプレート、システム設定をエクスポート／復元します（取引履歴は取引ページからCSV出力してください）。',
+              )}
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5 pt-1">
@@ -1183,10 +1233,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               onClick={handleExport}
               className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white transition"
             >
-              <Download className="w-4 h-4" /> 匯出所有設定 JSON
+              <Download className="w-4 h-4" /> {tr('匯出所有設定 JSON', 'Export Settings JSON', '設定 JSON を出力')}
             </button>
             <label className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-xs font-medium text-emerald-300 cursor-pointer transition">
-              <Upload className="w-4 h-4" /> 匯入設定 JSON
+              <Upload className="w-4 h-4" /> {tr('匯入設定 JSON', 'Import Settings JSON', '設定 JSON を読込')}
               <input type="file" accept="application/json" onChange={handleImport} className="hidden" />
             </label>
           </div>
@@ -1202,7 +1252,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           >
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-white">
-                {editingRecId ? '編輯固定週期帳單 / 收入' : '新增固定週期帳單 / 定期收入'}
+                {editingRecId
+                  ? tr('編輯固定週期帳單 / 收入', 'Edit Recurring Rule', '定期取引を編集')
+                  : tr('新增固定週期帳單 / 定期收入', 'Add Recurring Bill / Income', '定期取引を追加')}
               </h2>
               <div className="flex items-center gap-2">
                 {editingRecId && (
@@ -1214,7 +1266,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     }}
                     className="text-xs text-slate-400 hover:text-white"
                   >
-                    取消編輯
+                    {tr('取消編輯', 'Cancel Edit', '編集をキャンセル')}
                   </button>
                 )}
                 <button
@@ -1222,7 +1274,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={runRecurringNow}
                   className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-sky-500/20 border border-sky-500/30 text-sky-300 text-xs font-semibold hover:bg-sky-500/30"
                 >
-                  <Play className="w-3.5 h-3.5" /> 立即執行到期項目
+                  <Play className="w-3.5 h-3.5" /> {tr('立即執行到期項目', 'Run Due Now', '期限到来分を今すぐ実行')}
                 </button>
               </div>
             </div>
@@ -1230,7 +1282,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
-                placeholder="名稱 (e.g. 租屋 / Netflix / 每月出糧)"
+                placeholder={tr('名稱 (e.g. 租屋 / Netflix / 每月出糧)', 'Name (e.g. Rent / Netflix / Salary)', '名称 (例: 家賃 / Netflix / 給与)')}
                 value={newRec.name}
                 onChange={(e) => setNewRec({ ...newRec, name: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1240,14 +1292,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 onChange={(e) => setNewRec({ ...newRec, tx_type: e.target.value as TxType })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               >
-                <option value="expense">💸 固定支出</option>
-                <option value="income">💵 固定收入</option>
-                <option value="transfer">🔄 固定轉帳</option>
+                <option value="expense">{tr('💸 固定支出', '💸 Recurring Expense', '💸 定期支出')}</option>
+                <option value="income">{tr('💵 固定收入', '💵 Recurring Income', '💵 定期収入')}</option>
+                <option value="transfer">{tr('🔄 固定轉帳', '🔄 Recurring Transfer', '🔄 定期振替')}</option>
               </select>
               <input
                 type="number"
                 step="any"
-                placeholder={`金額 (${settings.general.default_currency || 'USD'})`}
+                placeholder={`${tr('金額', 'Amount', '金額')} (${settings.general.default_currency || 'USD'})`}
                 value={newRec.amount}
                 onChange={(e) => setNewRec({ ...newRec, amount: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1260,7 +1312,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 onChange={(e) => setNewRec({ ...newRec, category_id: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               >
-                <option value="">選擇分類</option>
+                <option value="">{tr('選擇分類', 'Select category', 'カテゴリを選択')}</option>
                 {categories.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.icon} {c.name}
@@ -1269,7 +1321,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </select>
               <input
                 type="text"
-                placeholder="付款方式 (e.g. Credit Card)"
+                placeholder={tr('付款方式 (e.g. Credit Card)', 'Payment method (e.g. Credit Card)', '支払方法 (例: Credit Card)')}
                 value={newRec.payment_method}
                 onChange={(e) => setNewRec({ ...newRec, payment_method: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1281,13 +1333,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 }
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               >
-                <option value="monthly">每月 (Monthly)</option>
-                <option value="weekly">每週 (Weekly)</option>
-                <option value="daily">每日 (Daily)</option>
+                <option value="monthly">{tr('每月 (Monthly)', 'Monthly', '毎月')}</option>
+                <option value="weekly">{tr('每週 (Weekly)', 'Weekly', '毎週')}</option>
+                <option value="daily">{tr('每日 (Daily)', 'Daily', '毎日')}</option>
               </select>
               <input
                 type="date"
-                title="下次執行日期"
+                title={tr('下次執行日期', 'Next run date', '次回実行日')}
                 value={newRec.next_run_date}
                 onChange={(e) => setNewRec({ ...newRec, next_run_date: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1297,14 +1349,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
-                placeholder="標籤 Tags（逗號分隔，例如 subscription, fixed）"
+                placeholder={tr('標籤 Tags（逗號分隔，例如 subscription, fixed）', 'Tags (comma-separated, e.g. subscription, fixed)', 'タグ（カンマ区切り）')}
                 value={newRec.tags}
                 onChange={(e) => setNewRec({ ...newRec, tags: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
               <input
                 type="text"
-                placeholder="備註 (選填)"
+                placeholder={tr('備註 (選填)', 'Note (optional)', 'メモ (任意)')}
                 value={newRec.note}
                 onChange={(e) => setNewRec({ ...newRec, note: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1315,13 +1367,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               type="submit"
               className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
             >
-              {editingRecId ? '儲存固定帳單修改' : '新增固定帳單'}
+              {editingRecId ? tr('儲存固定帳單修改', 'Save Recurring Rule', '定期取引を更新') : tr('新增固定帳單', 'Add Recurring Rule', '定期取引を追加')}
             </button>
           </form>
 
           <div className="rounded-2xl bg-slate-900 border border-slate-800 divide-y divide-slate-800">
             {recurringRules.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500">尚未設定任何固定週期帳單</div>
+              <div className="p-6 text-center text-xs text-slate-500">{tr('尚未設定任何固定週期帳單', 'No recurring rules configured yet', '定期取引はまだ設定されていません')}</div>
             ) : (
               recurringRules.map((r) => (
                 <div key={r.id} className="p-3.5 flex items-center justify-between gap-3">
@@ -1332,7 +1384,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         {r.amount} {r.currency} · {r.tx_type}
                       </span>
                       <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] text-slate-300">
-                        {r.frequency} · 下次 {r.next_run_date}
+                        {r.frequency} · {tr('下次', 'Next', '次回')} {r.next_run_date}
                       </span>
                     </div>
                     {(r.tags || []).length > 0 && (
@@ -1348,7 +1400,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={() => startEditRecurring(r)}
-                      title="編輯"
+                      title={tr('編輯', 'Edit', '編集')}
                       className="p-1.5 text-slate-400 hover:text-emerald-300"
                     >
                       <Pencil className="w-4 h-4" />
@@ -1359,7 +1411,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         r.enabled ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-500'
                       }`}
                     >
-                      {r.enabled ? '啟用中' : '已停用'}
+                      {r.enabled ? tr('啟用中', 'Enabled', '有効') : tr('已停用', 'Disabled', '無効')}
                     </button>
                     <button
                       onClick={() => deleteRecurring(r.id)}
@@ -1384,7 +1436,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           >
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-white">
-                {editingRuleId ? '編輯過濾 / 自動分類規則' : '新增過濾 / 自動分類規則'}
+                {editingRuleId
+                  ? tr('編輯過濾 / 自動分類規則', 'Edit Filter / Categorize Rule', 'ルールを編集')
+                  : tr('新增過濾 / 自動分類規則', 'Add Filter / Categorize Rule', 'フィルタ・自動分類ルールを追加')}
               </h2>
               {editingRuleId && (
                 <button
@@ -1392,14 +1446,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={cancelEditRule}
                   className="text-xs text-slate-400 hover:text-white"
                 >
-                  取消編輯
+                  {tr('取消編輯', 'Cancel Edit', '編集をキャンセル')}
                 </button>
               )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
-                placeholder="規則名稱 (e.g. 廣告通知過濾)"
+                placeholder={tr('規則名稱 (e.g. 廣告通知過濾)', 'Rule name (e.g. Promo Filter)', 'ルール名 (例: 広告フィルタ)')}
                 value={newRule.name}
                 onChange={(e) => setNewRule({ ...newRule, name: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1414,10 +1468,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 }
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               >
-                <option value="keyword_blacklist">關鍵字黑名單 (命中即 Skip)</option>
-                <option value="app_whitelist">App 白名單 (只處理命中 App)</option>
-                <option value="app_blacklist">App 黑名單 (忽略 App)</option>
-                <option value="categorize">自動分類 (匹配商戶/原文)</option>
+                <option value="keyword_blacklist">{tr('關鍵字黑名單 (命中即 Skip)', 'Keyword Blacklist (Skip on match)', 'キーワードブラックリスト (スキップ)')}</option>
+                <option value="app_whitelist">{tr('App 白名單 (只處理命中 App)', 'App Whitelist (Allow only)', 'アプリホワイトリスト')}</option>
+                <option value="app_blacklist">{tr('App 黑名單 (忽略 App)', 'App Blacklist (Ignore app)', 'アプリブラックリスト')}</option>
+                <option value="categorize">{tr('自動分類 (匹配商戶/原文)', 'Auto-Categorize (Merchant / Text)', '自動分類 (店舗/本文)')}</option>
               </select>
               <div className="flex gap-2">
                 <select
@@ -1427,7 +1481,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   }
                   className="flex-1 px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
                 >
-                  <option value="all">全部來源</option>
+                  <option value="all">{tr('全部來源', 'All Sources', '全ソース')}</option>
                   <option value="push">Push</option>
                   <option value="email">Email</option>
                 </select>
@@ -1441,9 +1495,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   }
                   className="flex-1 px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
                 >
-                  <option value="contains">包含 (Contains)</option>
-                  <option value="regex">正則 (Regex)</option>
-                  <option value="exact">完全一致 (Exact)</option>
+                  <option value="contains">{tr('包含 (Contains)', 'Contains', '含む (Contains)')}</option>
+                  <option value="regex">{tr('正則 (Regex)', 'Regex', '正規表現 (Regex)')}</option>
+                  <option value="exact">{tr('完全一致 (Exact)', 'Exact', '完全一致 (Exact)')}</option>
                 </select>
               </div>
             </div>
@@ -1451,7 +1505,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
-                placeholder="匹配 Pattern (e.g. coupon|promo|優惠 或 Starbucks)"
+                placeholder={tr('匹配 Pattern (e.g. coupon|promo|優惠 或 Starbucks)', 'Match pattern (e.g. coupon|promo or Starbucks)', 'パターン (例: coupon|promo や Starbucks)')}
                 value={newRule.pattern}
                 onChange={(e) => setNewRule({ ...newRule, pattern: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1462,7 +1516,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onChange={(e) => setNewRule({ ...newRule, category_id: e.target.value })}
                   className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
                 >
-                  <option value="">選擇目標分類</option>
+                  <option value="">{tr('選擇目標分類', 'Select target category', '対象カテゴリを選択')}</option>
                   {categories.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.icon} {c.name}
@@ -1472,7 +1526,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               ) : (
                 <input
                   type="text"
-                  placeholder="Skip 原因備註（可留空）"
+                  placeholder={tr('Skip 原因備註（可留空）', 'Skip reason note (optional)', 'スキップ理由メモ (任意)')}
                   value={newRule.reason}
                   onChange={(e) => setNewRule({ ...newRule, reason: e.target.value })}
                   className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1485,7 +1539,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 type="submit"
                 className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
               >
-                {editingRuleId ? '儲存規則修改' : '新增規則'}
+                {editingRuleId ? tr('儲存規則修改', 'Save Rule Changes', 'ルールを更新') : tr('新增規則', 'Add Rule', 'ルールを追加')}
               </button>
               {editingRuleId && (
                 <button
@@ -1493,7 +1547,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={cancelEditRule}
                   className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs hover:bg-slate-700"
                 >
-                  取消
+                  {tr('取消', 'Cancel', 'キャンセル')}
                 </button>
               )}
             </div>
@@ -1502,9 +1556,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           {/* Rule Tester (Dry-Run) */}
           <details className="group p-4 rounded-2xl bg-slate-900 border border-slate-800">
             <summary className="cursor-pointer list-none flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">規則測試器 (Dry-Run)</h3>
+              <h3 className="text-sm font-semibold text-white">{tr('規則測試器 (Dry-Run)', 'Rule Tester (Dry-Run)', 'ルールテスター (Dry-Run)')}</h3>
               <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                <span>模擬通知 / Email，唔會寫入記帳</span>
+                <span>{tr('模擬通知 / Email，唔會寫入記帳', 'Simulate notification / email without saving', '保存せずに通知・メールをテスト')}</span>
                 <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" />
               </div>
             </summary>
@@ -1515,20 +1569,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 onChange={(e) => setRuleTestInput({ ...ruleTestInput, scope: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               >
-                <option value="push">Push 來源</option>
-                <option value="email">Email 來源</option>
-                <option value="all">全部來源</option>
+                <option value="push">{tr('Push 來源', 'Push', 'Push')}</option>
+                <option value="email">{tr('Email 來源', 'Email', 'Email')}</option>
+                <option value="all">{tr('全部來源', 'All', 'すべて')}</option>
               </select>
               <input
                 type="text"
-                placeholder="App 名稱 / 寄件者 (e.g. BankApp 或 alerts@bank.com)"
+                placeholder={tr('App 名稱 / 寄件者 (e.g. BankApp 或 alerts@bank.com)', 'App name / Sender (e.g. BankApp)', 'アプリ名 / 差出人')}
                 value={ruleTestInput.app_name}
                 onChange={(e) => setRuleTestInput({ ...ruleTestInput, app_name: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
               <input
                 type="text"
-                placeholder="商戶名稱 (選填)"
+                placeholder={tr('商戶名稱 (選填)', 'Merchant (optional)', '店舗名 (任意)')}
                 value={ruleTestInput.merchant}
                 onChange={(e) => setRuleTestInput({ ...ruleTestInput, merchant: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1540,12 +1594,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500/20 border border-sky-500/30 text-sky-300 text-xs font-semibold hover:bg-sky-500/30 disabled:opacity-50"
               >
                 <Play className="w-3.5 h-3.5" />
-                {ruleTesting ? '測試中...' : '測試匹配'}
+                {ruleTesting ? tr('測試中...', 'Testing...', 'テスト中...') : tr('測試匹配', 'Test Match', 'テスト実行')}
               </button>
             </div>
             <input
               type="text"
-              placeholder="輸入測試原文 / 通知內容 (e.g. Paid 85.00 at Starbucks)"
+              placeholder={tr('輸入測試原文 / 通知內容 (e.g. Paid 85.00 at Starbucks)', 'Sample notification text (e.g. Paid 85.00 at Starbucks)', 'テスト通知本文を入力')}
               value={ruleTestInput.text}
               onChange={(e) => setRuleTestInput({ ...ruleTestInput, text: e.target.value })}
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1559,23 +1613,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 }`}
               >
                 <div className="font-semibold">
-                  結果：
+                  {tr('結果：', 'Result: ', '結果: ')}
                   {!ruleTestResult.prefilter_skipped
-                    ? '✅ 放行處理 (Allowed)'
-                    : '⛔ 被過濾略過 (Skipped)'}
+                    ? tr('✅ 放行處理 (Allowed)', '✅ Allowed', '✅ 通過 (Allowed)')
+                    : tr('⛔ 被過濾略過 (Skipped)', '⛔ Skipped by filter', '⛔ スキップ (Skipped)')}
                 </div>
-                {ruleTestResult.skip_reason && <div>命中 / 略過原因：{ruleTestResult.skip_reason}</div>}
+                {ruleTestResult.skip_reason && <div>{tr('命中 / 略過原因：', 'Reason: ', '理由: ')}{ruleTestResult.skip_reason}</div>}
                 {ruleTestResult.matched_categorize && (
                   <div>
-                    自動分類：
+                    {tr('自動分類：', 'Auto-category: ', '自動分類: ')}
                     {ruleTestResult.category_name ||
                       categories.find((c) => c.id === ruleTestResult.category_id)?.name ||
                       ruleTestResult.category_id ||
-                      '(未指定)'}
+                      tr('(未指定)', '(None)', '(未指定)')}
                   </div>
                 )}
                 {ruleTestResult.payment_method && (
-                  <div>覆寫付款方式：{ruleTestResult.payment_method}</div>
+                  <div>{tr('覆寫付款方式：', 'Override payment method: ', '支払方法上書き: ')}{ruleTestResult.payment_method}</div>
                 )}
               </div>
             )}
@@ -1600,7 +1654,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     onClick={() => startEditRule(r)}
-                    title="編輯規則"
+                    title={tr('編輯規則', 'Edit rule', 'ルールを編集')}
                     className="p-1.5 text-slate-400 hover:text-emerald-300"
                   >
                     <Pencil className="w-4 h-4" />
@@ -1613,7 +1667,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         : 'bg-slate-800 text-slate-500'
                     }`}
                   >
-                    {r.enabled ? '啟用中' : '已停用'}
+                    {r.enabled ? tr('啟用中', 'Enabled', '有効') : tr('已停用', 'Disabled', '無効')}
                   </button>
                   <button
                     onClick={() => deleteRule(r.id)}
@@ -1634,7 +1688,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           onSubmit={saveLLM}
           className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3.5"
         >
-          <h2 className="text-sm font-semibold text-white">Multi-Provider LLM 設定</h2>
+          <h2 className="text-sm font-semibold text-white">{tr('Multi-Provider LLM 設定', 'Multi-Provider LLM Settings', 'LLM プロバイダー設定')}</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Provider</label>
@@ -1668,7 +1722,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Model 模型</label>
+              <label className="block text-xs text-slate-400 mb-1">{tr('Model 模型', 'Model', 'モデル')}</label>
               {(() => {
                 const activeProvider = llmProviders.find((p) => p.id === llm.provider);
                 const presetModels = activeProvider?.models || [];
@@ -1693,7 +1747,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                             {m}
                           </option>
                         ))}
-                        <option value="__custom__">✏️ 自訂模型名稱 (Custom)...</option>
+                        <option value="__custom__">{tr('✏️ 自訂模型名稱 (Custom)...', '✏️ Custom model name...', '✏️ カスタムモデル名...')}</option>
                       </select>
                     )}
                     {(presetModels.length === 0 || isCustomModel) && (
@@ -1701,7 +1755,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         type="text"
                         value={llm.model}
                         onChange={(e) => setLLM({ ...llm, model: e.target.value })}
-                        placeholder="輸入自訂 Model 名稱 (e.g. llama3.2)"
+                        placeholder={tr('輸入自訂 Model 名稱 (e.g. llama3.2)', 'Enter custom model name (e.g. llama3.2)', 'カスタムモデル名を入力')}
                         className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
                       />
                     )}
@@ -1710,7 +1764,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               })()}
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">API Key（或留空使用環境變數）</label>
+              <label className="block text-xs text-slate-400 mb-1">{tr('API Key（或留空使用環境變數）', 'API Key (or leave blank to use env var)', 'APIキー（空欄時は環境変数を使用）')}</label>
               <input
                 type="password"
                 value={llm.api_key}
@@ -1719,12 +1773,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">自訂 Base URL（Ollama / Proxy 用）</label>
+              <label className="block text-xs text-slate-400 mb-1">{tr('自訂 Base URL（Ollama / Proxy 用）', 'Custom Base URL (for Ollama / Proxy)', 'カスタム Base URL（Ollama / Proxy 用）')}</label>
               <input
                 type="text"
                 value={llm.base_url}
                 onChange={(e) => setLLM({ ...llm, base_url: e.target.value })}
-                placeholder="例如 http://ollama:11434/v1"
+                placeholder="e.g. http://ollama:11434/v1"
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
             </div>
@@ -1732,7 +1786,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
           <div>
             <label className="block text-xs text-slate-400 mb-1">
-              信心度門檻 (Confidence Threshold: {llm.confidence_threshold.toFixed(2)}) — 低於此值會入 Needs Review
+              {tr(
+                `信心度門檻 (Confidence Threshold: ${llm.confidence_threshold.toFixed(2)}) — 低於此值會入 Needs Review`,
+                `Confidence Threshold: ${llm.confidence_threshold.toFixed(2)} — items below this go to Needs Review`,
+                `信頼度しきい値: ${llm.confidence_threshold.toFixed(2)}（下回る場合は要確認へ）`,
+              )}
             </label>
             <input
               type="range"
@@ -1749,7 +1807,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-950/60 border border-slate-800/90 text-xs">
             <span className="text-slate-400">
-              想修改記帳擷取、消費報告、CSV 分類或 CSV 欄位偵測嘅系統 Prompt？
+              {tr(
+                '想修改記帳擷取、消費報告、CSV 分類或 CSV 欄位偵測嘅系統 Prompt？',
+                'Want to customize extraction, report, CSV categorization, or CSV detection prompts?',
+                '抽出・レポート・CSV分類・CSV列検出のプロンプトを編集しますか？',
+              )}
             </span>
             <button
               type="button"
@@ -1757,14 +1819,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               className="inline-flex items-center gap-1.5 text-emerald-300 hover:text-emerald-200 font-medium"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              前往 AI Prompt 管理 →
+              {tr('前往 AI Prompt 管理 →', 'Open AI Prompts →', 'AI プロンプト管理へ →')}
             </button>
           </div>
 
           {/* LLM Connection Tester */}
           <details className="group p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
             <summary className="cursor-pointer list-none flex items-center justify-between text-xs font-semibold text-slate-300">
-              <span>測試目前畫面設定（無需先儲存）</span>
+              <span>{tr('測試目前畫面設定（無需先儲存）', 'Test current form settings (without saving)', '現在の設定をテスト（保存不要）')}</span>
               <ChevronDown className="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180" />
             </summary>
             <div className="space-y-2.5 mt-2.5">
@@ -1773,7 +1835,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 type="text"
                 value={llmTestSample}
                 onChange={(e) => setLlmTestSample(e.target.value)}
-                placeholder="輸入測試消費句子..."
+                placeholder={tr('輸入測試消費句子...', 'Enter a sample expense message...', 'テスト用の支出メッセージを入力...')}
                 className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white"
               />
               <button
@@ -1783,7 +1845,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500/20 border border-sky-500/30 text-sky-300 text-xs font-semibold hover:bg-sky-500/30 disabled:opacity-50"
               >
                 <Play className="w-3.5 h-3.5" />
-                {llmTesting ? '測試 LLM 中...' : '測試 LLM 連線'}
+                {llmTesting ? tr('測試 LLM 中...', 'Testing LLM...', 'テスト中...') : tr('測試 LLM 連線', 'Test LLM Connection', 'LLM 接続テスト')}
               </button>
             </div>
             {llmTestResult && (
@@ -1796,8 +1858,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               >
                 <div className="font-semibold">
                   {llmTestResult.ok
-                    ? `✅ LLM 回應成功（耗時 ${llmTestResult.latency_ms} ms）`
-                    : `❌ LLM 連線或解析失敗（耗時 ${llmTestResult.latency_ms} ms）`}
+                    ? tr(`✅ LLM 回應成功（耗時 ${llmTestResult.latency_ms} ms）`, `✅ LLM responded (${llmTestResult.latency_ms} ms)`, `✅ LLM 応答成功 (${llmTestResult.latency_ms} ms)`)
+                    : tr(`❌ LLM 連線或解析失敗（耗時 ${llmTestResult.latency_ms} ms）`, `❌ LLM connection or parse failed (${llmTestResult.latency_ms} ms)`, `❌ LLM 接続または解析に失敗 (${llmTestResult.latency_ms} ms)`)}
                 </div>
                 {llmTestResult.error && <div className="break-all">{llmTestResult.error}</div>}
                 {llmTestResult.extracted !== undefined && (
@@ -1814,7 +1876,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             type="submit"
             className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
           >
-            儲存 LLM 設定
+            {tr('儲存 LLM 設定', 'Save LLM Settings', 'LLM 設定を保存')}
           </button>
         </form>
       )}
@@ -1825,9 +1887,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-white">AI Prompt 管理</h2>
+                <h2 className="text-sm font-semibold text-white">{tr('AI Prompt 管理', 'AI Prompts', 'AI プロンプト管理')}</h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  集中編輯系統內全部 4 個 AI 任務嘅 System Prompt 同額外指令，修改後即時套用。
+                  {tr(
+                    '集中編輯系統內全部 4 個 AI 任務嘅 System Prompt 同額外指令，修改後即時套用。',
+                    'Edit custom instructions and all 4 system prompts used across the app.',
+                    'アプリ内の4つのAIタスクのシステムプロンプトと追加指示を一括管理します。',
+                  )}
                 </p>
               </div>
               <button
@@ -1836,16 +1902,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-xs hover:bg-slate-700"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                重設全部為預設 Prompt
+                {tr('重設全部為預設 Prompt', 'Reset All to Defaults', 'すべてデフォルトに戻す')}
               </button>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1">
-                額外自訂指令（Custom Instructions）
+                {tr('額外自訂指令（Custom Instructions）', 'Custom Instructions', '追加カスタム指示')}
               </label>
               <p className="text-[11px] text-slate-400 mb-1.5">
-                會透過 <code className="text-emerald-300">{'{{custom_instructions}}'}</code> 自動注入「記帳擷取 Prompt」，適合加入個人規則（例如排除特定通知或指定付款方式）。
+                {tr('會透過', 'Injected into the Extraction Prompt via', '抽出プロンプトの')}{' '}
+                <code className="text-emerald-300">{'{{custom_instructions}}'}</code>{' '}
+                {tr('自動注入「記帳擷取 Prompt」，適合加入個人規則（例如排除特定通知或指定付款方式）。', '— ideal for personal rules like ignoring certain alerts or mapping payment methods.', 'に自動挿入されます。')}
               </p>
               <textarea
                 rows={3}
@@ -1860,18 +1928,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-sm font-semibold text-white">
-                1. 記帳擷取 System Prompt
+                {tr('1. 記帳擷取 System Prompt', '1. Expense Extraction System Prompt', '1. 取引抽出システムプロンプト')}
               </label>
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                Push / Email / 快捷輸入 / Telegram Bot 共用
+                {tr('Push / Email / 快捷輸入 / Telegram Bot 共用', 'Push / Email / Quick Entry / Telegram Bot', 'Push / メール / クイック入力 / Telegram Bot 共通')}
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              支援佔位符：
-              <code className="text-emerald-300">{'{{default_currency}}'}</code>、
-              <code className="text-emerald-300">{'{{timezone}}'}</code>、
-              <code className="text-emerald-300">{'{{categories}}'}</code>、
-              <code className="text-emerald-300">{'{{payment_methods}}'}</code>、
+              {tr('支援佔位符：', 'Placeholders: ', 'プレースホルダー: ')}
+              <code className="text-emerald-300">{'{{default_currency}}'}</code>,{' '}
+              <code className="text-emerald-300">{'{{timezone}}'}</code>,{' '}
+              <code className="text-emerald-300">{'{{categories}}'}</code>,{' '}
+              <code className="text-emerald-300">{'{{payment_methods}}'}</code>,{' '}
               <code className="text-emerald-300">{'{{custom_instructions}}'}</code>
             </p>
             <textarea
@@ -1886,14 +1954,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-sm font-semibold text-white">
-                2. AI 消費報告點評 System Prompt
+                {tr('2. AI 消費報告點評 System Prompt', '2. Report Commentary System Prompt', '2. レポートAIコメント プロンプト')}
               </label>
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                日報 / 週報 / 月報共用
+                {tr('日報 / 週報 / 月報共用', 'Daily / Weekly / Monthly Reports', '日次・週次・月次レポート共通')}
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              控制定時報告嘅 AI 總結語氣、語言同字數限制。
+              {tr('控制定時報告嘅 AI 總結語氣、語言同字數限制。', 'Controls tone, language, and length of AI summaries in scheduled reports.', '定期レポートのAIサマリーの口調・言語・長さを制御します。')}
             </p>
             <textarea
               rows={4}
@@ -1907,14 +1975,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-sm font-semibold text-white">
-                3. CSV 批次自動分類 System Prompt
+                {tr('3. CSV 批次自動分類 System Prompt', '3. CSV Batch Categorization System Prompt', '3. CSV一括自動分類プロンプト')}
               </label>
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                CSV 預覽時分類未知商戶
+                {tr('CSV 預覽時分類未知商戶', 'Categorizes unknown merchants in CSV preview', 'CSVプレビュー時の未知店舗分類')}
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              支援佔位符：<code className="text-emerald-300">{'{{categories}}'}</code>，要求模型回傳 JSON object 對應商戶名至分類名。
+              {tr('支援佔位符：', 'Placeholder: ', 'プレースホルダー: ')}
+              <code className="text-emerald-300">{'{{categories}}'}</code>
+              {tr('，要求模型回傳 JSON object 對應商戶名至分類名。', ' — expects a JSON object mapping merchant names to category names.', '（店舗名→カテゴリ名のJSONを返します）')}
             </p>
             <textarea
               rows={4}
@@ -1930,14 +2000,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-sm font-semibold text-white">
-                4. CSV 自動偵測欄位 System Prompt
+                {tr('4. CSV 自動偵測欄位 System Prompt', '4. CSV Schema Auto-Detection System Prompt', '4. CSV列自動検出プロンプト')}
               </label>
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                CSV 匯入自動識別欄位用
+                {tr('CSV 匯入自動識別欄位用', 'Detects columns on unknown CSV uploads', 'CSV取込時の列自動検出用')}
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              當啟發式規則未能辨認銀行 CSV 標題時，交由 LLM 推斷 <code className="text-emerald-300">date_column</code>、<code className="text-emerald-300">merchant_column</code>、<code className="text-emerald-300">amount_column</code>、<code className="text-emerald-300">type_column</code> 同 <code className="text-emerald-300">sign_mode</code>。
+              {tr('當啟發式規則未能辨認銀行 CSV 標題時，交由 LLM 推斷', 'Used when heuristics cannot infer CSV headers — asks LLM for', 'ヒューリスティックで判別できないCSVの列をLLMで推論します: ')}{' '}
+              <code className="text-emerald-300">date_column</code>, <code className="text-emerald-300">merchant_column</code>, <code className="text-emerald-300">amount_column</code>, <code className="text-emerald-300">type_column</code>, <code className="text-emerald-300">sign_mode</code>.
             </p>
             <textarea
               rows={5}
@@ -1954,7 +2025,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               type="submit"
               className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
             >
-              儲存 Prompt 設定
+              {tr('儲存 Prompt 設定', 'Save Prompts', 'プロンプトを保存')}
             </button>
           </div>
         </form>
@@ -1968,14 +2039,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-white">內建 IMAP 自動收信設定</h2>
+              <h2 className="text-sm font-semibold text-white">{tr('內建 IMAP 自動收信設定', 'Built-in IMAP Auto-Polling', '内蔵 IMAP 自動受信設定')}</h2>
               <label className="flex items-center gap-2 text-xs text-emerald-300 font-medium">
                 <input
                   type="checkbox"
                   checked={emailCfg.imap_enabled}
                   onChange={(e) => setEmailCfg({ ...emailCfg, imap_enabled: e.target.checked })}
                 />
-                啟用背景自動輪詢
+                {tr('啟用背景自動輪詢', 'Enable background polling', 'バックグラウンド自動取得を有効化')}
               </label>
             </div>
 
@@ -2002,7 +2073,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Email 帳號</label>
+                <label className="block text-xs text-slate-400 mb-1">{tr('Email 帳號', 'Email Username', 'メールアドレス')}</label>
                 <input
                   type="text"
                   placeholder="yourname@gmail.com"
@@ -2012,10 +2083,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-400 mb-1">應用程式密碼 (App Password)</label>
+                <label className="block text-xs text-slate-400 mb-1">{tr('應用程式密碼 (App Password)', 'App Password', 'アプリパスワード')}</label>
                 <input
                   type="password"
-                  placeholder="留空可使用 IMAP_PASSWORD 環境變數"
+                  placeholder={tr('留空可使用 IMAP_PASSWORD 環境變數', 'Leave blank to use IMAP_PASSWORD env var', '空欄時は IMAP_PASSWORD 環境変数を使用')}
                   value={emailCfg.imap_password}
                   onChange={(e) => setEmailCfg({ ...emailCfg, imap_password: e.target.value })}
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -2025,7 +2096,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-xs text-slate-400 mb-1">資料夾 / Gmail Label</label>
+                <label className="block text-xs text-slate-400 mb-1">{tr('資料夾 / Gmail Label', 'Folder / Gmail Label', 'フォルダ / Gmail ラベル')}</label>
                 <input
                   type="text"
                   value={emailCfg.imap_folder}
@@ -2034,7 +2105,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-400 mb-1">輪詢間隔（分鐘）</label>
+                <label className="block text-xs text-slate-400 mb-1">{tr('輪詢間隔（分鐘）', 'Poll Interval (minutes)', 'ポーリング間隔（分）')}</label>
                 <input
                   type="number"
                   min={1}
@@ -2049,7 +2120,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             <div>
               <label className="block text-xs text-slate-400 mb-1">
-                寄件人白名單（逗號分隔，留空＝全部允許）
+                {tr('寄件人白名單（逗號分隔，留空＝全部允許）', 'Sender Whitelist (comma-separated, blank = allow all)', '差出人ホワイトリスト（カンマ区切り・空欄＝すべて許可）')}
               </label>
               <input
                 type="text"
@@ -2062,11 +2133,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             <div>
               <label className="block text-xs text-slate-400 mb-1">
-                主旨關鍵字過濾（逗號分隔，留空＝不限主旨）
+                {tr('主旨關鍵字過濾（逗號分隔，留空＝不限主旨）', 'Subject Keyword Filter (comma-separated, blank = all)', '件名キーワードフィルタ（カンマ区切り・空欄＝制限なし）')}
               </label>
               <input
                 type="text"
-                placeholder="receipt, payment, transaction, 消費通知"
+                placeholder="receipt, payment, transaction"
                 value={subjectKeywordsText}
                 onChange={(e) => setSubjectKeywordsText(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -2075,10 +2146,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             {emailCfg.last_sync_at && (
               <div className="text-xs text-slate-400">
-                上次同步：{new Date(emailCfg.last_sync_at).toLocaleString()} (UID:{' '}
+                {tr('上次同步：', 'Last sync: ', '最終同期: ')}{new Date(emailCfg.last_sync_at).toLocaleString()} (UID:{' '}
                 {emailCfg.last_uid})
                 {emailCfg.last_error && (
-                  <span className="text-red-400 ml-2">錯誤：{emailCfg.last_error}</span>
+                  <span className="text-red-400 ml-2">{tr('錯誤：', 'Error: ', 'エラー: ')}{emailCfg.last_error}</span>
                 )}
               </div>
             )}
@@ -2088,7 +2159,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 type="submit"
                 className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs"
               >
-                儲存 Email 設定
+                {tr('儲存 Email 設定', 'Save Email Settings', 'メール設定を保存')}
               </button>
               <button
                 type="button"
@@ -2096,7 +2167,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 onClick={testIMAP}
                 className="px-3.5 py-2 rounded-xl bg-slate-800 text-sky-300 text-xs font-medium disabled:opacity-50"
               >
-                測試連線
+                {tr('測試連線', 'Test Connection', '接続テスト')}
               </button>
               <button
                 type="button"
@@ -2104,15 +2175,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 onClick={syncIMAPNow}
                 className="px-3.5 py-2 rounded-xl bg-sky-500/20 text-sky-300 text-xs font-medium disabled:opacity-50"
               >
-                {imapBusy ? '同步中...' : '立即拉取 Email'}
+                {imapBusy ? tr('同步中...', 'Syncing...', '同期中...') : tr('立即拉取 Email', 'Sync Now', '今すぐ受信')}
               </button>
             </div>
           </form>
 
           <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2 text-xs text-slate-300">
-            <div className="font-semibold text-white">或用 Inbound Webhook (`POST /api/v1/ingest/email`)</div>
+            <div className="font-semibold text-white">{tr('或用 Inbound Webhook (`POST /api/v1/ingest/email`)', 'Or use Inbound Webhook (POST /api/v1/ingest/email)', 'または Inbound Webhook (POST /api/v1/ingest/email)')}</div>
             <div className="text-slate-400">
-              唔想用 IMAP 密碼的話，可以用 Gmail Apps Script 或 Cloudflare Email Worker 將新信件 POST 到：
+              {tr('唔想用 IMAP 密碼的話，可以用 Gmail Apps Script 或 Cloudflare Email Worker 將新信件 POST 到：', 'Prefer not to store IMAP credentials? Forward emails via Gmail Apps Script or Cloudflare Email Worker to:', 'IMAPパスワードを使わずに Gmail Apps Script 等から以下へ POST できます:')}
               <code className="block mt-1 p-2 rounded-lg bg-slate-950 text-emerald-300 font-mono">
                 {window.location.origin}/api/v1/ingest/email
               </code>
@@ -2125,7 +2196,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {tab === 'csv' && (
         <div className="space-y-4">
           <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/25 text-xs text-sky-200">
-            💡 喺「CSV 匯入」頁直接上傳任何 CSV 檔案已經會自動識別欄位（日期 / 商戶 / 金額）；只有當你需要固定覆寫特定銀行嘅跳過行數、編碼或付款方式時，先需要喺呢度建立自訂範本。
+            {tr(
+              '💡 喺「CSV 匯入」頁直接上傳任何 CSV 檔案已經會自動識別欄位（日期 / 商戶 / 金額）；只有當你需要固定覆寫特定銀行嘅跳過行數、編碼或付款方式時，先需要喺呢度建立自訂範本。',
+              '💡 Uploading any CSV on the CSV Import page already auto-detects columns (date / merchant / amount). Only create custom templates here if you need fixed skip rows, encoding, or payment method overrides.',
+              '💡 CSV取込ページでは列（日付・店舗・金額）を自動検出します。固定のスキップ行数や文字コードを指定したい場合のみテンプレートを作成してください。',
+            )}
           </div>
           <form
             onSubmit={addCSVProfile}
@@ -2133,7 +2208,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           >
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-white">
-                {editingCSVId ? '編輯 CSV Profile' : '新增自訂 CSV 格式 (Profile)'}
+                {editingCSVId ? tr('編輯 CSV Profile', 'Edit CSV Template', 'CSVテンプレートを編集') : tr('新增自訂 CSV 格式 (Profile)', 'Add Custom CSV Template', 'カスタムCSVテンプレートを追加')}
               </h2>
               {editingCSVId && (
                 <button
@@ -2141,14 +2216,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={cancelEditCSVProfile}
                   className="text-xs text-slate-400 hover:text-white"
                 >
-                  取消編輯
+                  {tr('取消編輯', 'Cancel Edit', '編集をキャンセル')}
                 </button>
               )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
-                placeholder="格式名稱 (e.g. Visa / Bank CSV)"
+                placeholder={tr('格式名稱 (e.g. Visa / Bank CSV)', 'Template name (e.g. Visa / Bank CSV)', 'テンプレート名 (例: Visa CSV)')}
                 value={newCSV.name || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, name: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -2160,7 +2235,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 }
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               >
-                <option value="auto">編碼自動偵測 (UTF-8 / Shift-JIS)</option>
+                <option value="auto">{tr('編碼自動偵測 (UTF-8 / Shift-JIS)', 'Auto-detect encoding (UTF-8 / Shift-JIS)', '文字コード自動検出')}</option>
                 <option value="utf-8">UTF-8</option>
                 <option value="shift-jis">Shift-JIS</option>
               </select>
@@ -2171,28 +2246,28 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 }
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               >
-                <option value="positive_expense">正數代表支出</option>
-                <option value="negative_expense">負數代表支出</option>
+                <option value="positive_expense">{tr('正數代表支出', 'Positive = Expense', '正数＝支出')}</option>
+                <option value="negative_expense">{tr('負數代表支出', 'Negative = Expense', '負数＝支出')}</option>
               </select>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
-                placeholder="日期欄名或索引 (e.g. Date 或 0)"
+                placeholder={tr('日期欄名或索引 (e.g. Date 或 0)', 'Date column name or index (e.g. Date or 0)', '日付列名またはインデックス')}
                 value={newCSV.date_column || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, date_column: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
               <input
                 type="text"
-                placeholder="商戶欄名或索引 (e.g. Merchant 或 1)"
+                placeholder={tr('商戶欄名或索引 (e.g. Merchant 或 1)', 'Merchant column name or index (e.g. Merchant or 1)', '店舗列名またはインデックス')}
                 value={newCSV.merchant_column || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, merchant_column: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
               <input
                 type="text"
-                placeholder="金額欄名或索引 (e.g. Amount 或 2)"
+                placeholder={tr('金額欄名或索引 (e.g. Amount 或 2)', 'Amount column name or index (e.g. Amount or 2)', '金額列名またはインデックス')}
                 value={newCSV.amount_column || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, amount_column: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -2201,21 +2276,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
               <input
                 type="text"
-                placeholder="類型欄名 (可留空)"
+                placeholder={tr('類型欄名 (可留空)', 'Type column (optional)', '種別列 (任意)')}
                 value={newCSV.type_column || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, type_column: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
               <input
                 type="text"
-                placeholder="有效支出類型 (e.g. Debit / Payment)"
+                placeholder={tr('有效支出類型 (e.g. Debit / Payment)', 'Expense type values (e.g. Debit)', '支出とみなす種別値')}
                 value={newCSV.expense_type_values || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, expense_type_values: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
               <input
                 type="text"
-                placeholder="付款方式 (e.g. Credit Card)"
+                placeholder={tr('付款方式 (e.g. Credit Card)', 'Payment method (e.g. Credit Card)', '支払方法')}
                 value={newCSV.payment_method || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, payment_method: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -2223,7 +2298,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <input
                 type="number"
                 min={0}
-                placeholder="跳過開頭行數"
+                placeholder={tr('跳過開頭行數', 'Skip top rows', '先頭スキップ行数')}
                 value={newCSV.skip_rows || 0}
                 onChange={(e) => setNewCSV({ ...newCSV, skip_rows: Number(e.target.value) })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -2234,7 +2309,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 type="submit"
                 className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
               >
-                {editingCSVId ? '儲存 Profile 修改' : '新增 CSV Profile'}
+                {editingCSVId ? tr('儲存 Profile 修改', 'Save Template', 'テンプレートを更新') : tr('新增 CSV Profile', 'Add CSV Template', 'テンプレートを追加')}
               </button>
               {editingCSVId && (
                 <button
@@ -2242,7 +2317,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={cancelEditCSVProfile}
                   className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs hover:bg-slate-700"
                 >
-                  取消
+                  {tr('取消', 'Cancel', 'キャンセル')}
                 </button>
               )}
             </div>
@@ -2254,14 +2329,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-white">{p.name}</div>
                   <div className="text-xs text-slate-400 mt-0.5">
-                    日期: {p.date_column} · 商戶: {p.merchant_column} · 金額: {p.amount_column} ·{' '}
+                    {tr('日期', 'Date', '日付')}: {p.date_column} · {tr('商戶', 'Merchant', '店舗')}: {p.merchant_column} · {tr('金額', 'Amount', '金額')}: {p.amount_column} ·{' '}
                     {p.encoding} · {p.payment_method || p.currency}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     onClick={() => startEditCSVProfile(p)}
-                    title="編輯 Profile"
+                    title={tr('編輯 Profile', 'Edit template', '編集')}
                     className="p-1.5 text-slate-400 hover:text-emerald-300"
                   >
                     <Pencil className="w-4 h-4" />
@@ -2285,10 +2360,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           onSubmit={saveDedup}
           className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4"
         >
-          <h2 className="text-sm font-semibold text-white">跨來源去重偵測參數</h2>
+          <h2 className="text-sm font-semibold text-white">{tr('跨來源去重偵測參數', 'Cross-Source Deduplication', 'クロスソース重複検知設定')}</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Push / Email 去重時間窗（分鐘）</label>
+              <label className="block text-xs text-slate-400 mb-1">{tr('Push / Email 去重時間窗（分鐘）', 'Push / Email Dedup Window (minutes)', 'Push / メール重複判定ウィンドウ（分）')}</label>
               <input
                 type="number"
                 min={1}
@@ -2300,7 +2375,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">CSV 對數日期容差（日）</label>
+              <label className="block text-xs text-slate-400 mb-1">{tr('CSV 對數日期容差（日）', 'CSV Reconcile Date Tolerance (days)', 'CSV照合の日付許容範囲（日）')}</label>
               <input
                 type="number"
                 min={0}
@@ -2316,13 +2391,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               checked={dedup.enable_fuzzy_merchant}
               onChange={(e) => setDedup({ ...dedup, enable_fuzzy_merchant: e.target.checked })}
             />
-            啟用同金額同貨幣時間窗內自動判定重覆
+            {tr('啟用同金額同貨幣時間窗內自動判定重覆', 'Auto-detect duplicates with same amount & currency within window', '時間枠内の同額・同通貨を自動で重複判定する')}
           </label>
           <button
             type="submit"
             className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition"
           >
-            儲存去重設定
+            {tr('儲存去重設定', 'Save Dedup Settings', '重複検知設定を保存')}
           </button>
         </form>
       )}
@@ -2333,9 +2408,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <form onSubmit={saveReports} className="space-y-4">
             {(
               [
-                { key: 'daily', title: '📅 日報 (Daily Report)', desc: '每日定時總結當日支出同對比昨日' },
-                { key: 'weekly', title: '📆 週報 (Weekly Report)', desc: '每週特定日子總結過去 7 日支出趨勢' },
-                { key: 'monthly', title: '📊 月報 (Monthly Report + AI 點評)', desc: '每月總結上月/本月消費、預算比例及常用商戶' },
+                {
+                  key: 'daily',
+                  title: tr('📅 日報 (Daily Report)', '📅 Daily Report', '📅 日次レポート'),
+                  desc: tr('每日定時總結當日支出同對比昨日', 'Daily spending summary compared with yesterday', '当日の支出と前日比を毎日まとめて通知'),
+                },
+                {
+                  key: 'weekly',
+                  title: tr('📆 週報 (Weekly Report)', '📆 Weekly Report', '📆 週次レポート'),
+                  desc: tr('每週特定日子總結過去 7 日支出趨勢', 'Weekly 7-day spending trend summary', '過去7日間の支出トレンドを毎週通知'),
+                },
+                {
+                  key: 'monthly',
+                  title: tr('📊 月報 (Monthly Report + AI 點評)', '📊 Monthly Report + AI Insights', '📊 月次レポート + AIコメント'),
+                  desc: tr('每月總結上月/本月消費、預算比例及常用商戶', 'Monthly totals, budget usage, and top merchants', '月間合計・予算消化率・頻出店舗をまとめ通知'),
+                },
               ] as const
             ).map(({ key, title, desc }) => {
               const cfg = reportCfg[key];
@@ -2357,13 +2444,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         checked={cfg.enabled}
                         onChange={(e) => updateCfg({ enabled: e.target.checked })}
                       />
-                      啟用自動發送
+                      {tr('啟用自動發送', 'Enable schedule', '自動送信を有効化')}
                     </label>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div>
-                      <label className="block text-xs text-slate-400 mb-1">發送時間</label>
+                      <label className="block text-xs text-slate-400 mb-1">{tr('發送時間', 'Send Time', '送信時刻')}</label>
                       <input
                         type="time"
                         value={cfg.time || '22:00'}
@@ -2373,25 +2460,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </div>
                     {key === 'weekly' && (
                       <div>
-                        <label className="block text-xs text-slate-400 mb-1">星期幾</label>
+                        <label className="block text-xs text-slate-400 mb-1">{tr('星期幾', 'Day of Week', '曜日')}</label>
                         <select
                           value={cfg.day_of_week}
                           onChange={(e) => updateCfg({ day_of_week: Number(e.target.value) })}
                           className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
                         >
-                          <option value={0}>星期日</option>
-                          <option value={1}>星期一</option>
-                          <option value={2}>星期二</option>
-                          <option value={3}>星期三</option>
-                          <option value={4}>星期四</option>
-                          <option value={5}>星期五</option>
-                          <option value={6}>星期六</option>
+                          <option value={0}>{tr('星期日', 'Sunday', '日曜日')}</option>
+                          <option value={1}>{tr('星期一', 'Monday', '月曜日')}</option>
+                          <option value={2}>{tr('星期二', 'Tuesday', '火曜日')}</option>
+                          <option value={3}>{tr('星期三', 'Wednesday', '水曜日')}</option>
+                          <option value={4}>{tr('星期四', 'Thursday', '木曜日')}</option>
+                          <option value={5}>{tr('星期五', 'Friday', '金曜日')}</option>
+                          <option value={6}>{tr('星期六', 'Saturday', '土曜日')}</option>
                         </select>
                       </div>
                     )}
                     {key === 'monthly' && (
                       <div>
-                        <label className="block text-xs text-slate-400 mb-1">每月幾號 (1-28)</label>
+                        <label className="block text-xs text-slate-400 mb-1">{tr('每月幾號 (1-28)', 'Day of Month (1-28)', '毎月の日付 (1-28)')}</label>
                         <input
                           type="number"
                           min={1}
@@ -2409,7 +2496,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           checked={cfg.use_ai_summary}
                           onChange={(e) => updateCfg({ use_ai_summary: e.target.checked })}
                         />
-                        加入 AI 消費點評
+                        {tr('加入 AI 消費點評', 'Include AI commentary', 'AIコメントを含める')}
                       </label>
                     </div>
                   </div>
@@ -2417,17 +2504,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   {/* Per-report Notification Target Picker */}
                   <div>
                     <div className="text-xs text-slate-400 mb-1.5">
-                      選擇發送到邊個通知目標（可為日報 / 週報 / 月報分別揀唔同目標，例如 Telegram / Email / Discord / Slack）：
+                      {tr(
+                        '選擇發送到邊個通知目標（可為日報 / 週報 / 月報分別揀唔同目標，例如 Telegram / Email / Discord / Slack）：',
+                        'Select notification targets for this report (each report can use different targets):',
+                        'このレポートの送信先ターゲットを選択:',
+                      )}
                     </div>
                     {channels.length === 0 ? (
                       <div className="flex items-center gap-2 text-xs text-amber-300">
-                        <span>尚未設定任何通知目標。</span>
+                        <span>{tr('尚未設定任何通知目標。', 'No notification targets configured yet.', '通知ターゲットが未設定です。')}</span>
                         <button
                           type="button"
                           onClick={() => setTab('notify')}
                           className="underline text-emerald-300 hover:text-emerald-200"
                         >
-                          立即去新增通知目標 →
+                          {tr('立即去新增通知目標 →', 'Add a target now →', '通知ターゲットを追加 →')}
                         </button>
                       </div>
                     ) : (
@@ -2471,7 +2562,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       onClick={() => handlePreviewReport(key)}
                       className="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 hover:bg-slate-700 text-xs font-medium"
                     >
-                      預覽報告
+                      {tr('預覽報告', 'Preview Report', 'プレビュー')}
                     </button>
                     <button
                       type="button"
@@ -2479,7 +2570,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       onClick={() => handleSendReportNow(key)}
                       className="px-3 py-1.5 rounded-xl bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 text-xs font-medium"
                     >
-                      立即發送
+                      {tr('立即發送', 'Send Now', '今すぐ送信')}
                     </button>
                   </div>
                 </div>
@@ -2489,21 +2580,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             {/* Editable Report Message Template */}
             <details className="group p-4 rounded-2xl bg-slate-900 border border-slate-800">
               <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-white">進階：自訂報告排版模板 (Report Template)</h3>
+                <h3 className="text-sm font-semibold text-white">{tr('進階：自訂報告排版模板 (Report Template)', 'Advanced: Custom Report Template', '詳細：カスタムレポートテンプレート')}</h3>
                 <ChevronDown className="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180" />
               </summary>
               <div className="space-y-2.5 mt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[11px] text-slate-400">
-                  可用佔位符：
-                  <code className="text-emerald-300">{'{{total_amount}}'}</code>、
-                  <code className="text-emerald-300">{'{{currency}}'}</code>、
-                  <code className="text-emerald-300">{'{{transaction_count}}'}</code>、
-                  <code className="text-emerald-300">{'{{income_line}}'}</code>、
-                  <code className="text-emerald-300">{'{{refund_line}}'}</code>、
-                  <code className="text-emerald-300">{'{{delta_line}}'}</code>、
-                  <code className="text-emerald-300">{'{{top_categories_block}}'}</code>、
-                  <code className="text-emerald-300">{'{{top_merchants_block}}'}</code>、
+                  {tr('可用佔位符：', 'Placeholders: ', 'プレースホルダー: ')}
+                  <code className="text-emerald-300">{'{{total_amount}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{currency}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{transaction_count}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{income_line}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{refund_line}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{delta_line}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{top_categories_block}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{top_merchants_block}}'}</code>,{' '}
                   <code className="text-emerald-300">{'{{ai_summary_block}}'}</code>
                 </p>
                 <button
@@ -2511,12 +2602,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={resetReportTemplate}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-xs hover:bg-slate-700"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" /> 重設預設模板
+                  <RotateCcw className="w-3.5 h-3.5" /> {tr('重設預設模板', 'Reset Default Template', 'デフォルトに戻す')}
                 </button>
               </div>
               <textarea
                 rows={7}
-                placeholder="留空即使用系統預設報告排版..."
+                placeholder={tr('留空即使用系統預設報告排版...', 'Leave blank to use default report template...', '空欄時はデフォルトテンプレートを使用...')}
                 value={reportCfg.template || ''}
                 onChange={(e) => setReportCfg({ ...reportCfg, template: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
@@ -2528,7 +2619,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               type="submit"
               className="px-5 py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400"
             >
-              儲存所有報告排程設定
+              {tr('儲存所有報告排程設定', 'Save Report Schedules', 'レポート設定を保存')}
             </button>
           </form>
 
@@ -2552,7 +2643,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           >
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-white">
-                {editingChannelId ? '編輯通知目標 (Notification Target)' : '新增通知目標 (Notification Target)'}
+                {editingChannelId ? tr('編輯通知目標 (Notification Target)', 'Edit Notification Target', '通知ターゲットを編集') : tr('新增通知目標 (Notification Target)', 'Add Notification Target', '通知ターゲットを追加')}
               </h2>
               {editingChannelId && (
                 <button
@@ -2560,14 +2651,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={cancelEditChannel}
                   className="text-xs text-slate-400 hover:text-white"
                 >
-                  取消編輯
+                  {tr('取消編輯', 'Cancel Edit', '編集をキャンセル')}
                 </button>
               )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
-                placeholder="目標名稱 (e.g. 個人 Telegram / 每月報告 Email)"
+                placeholder={tr('目標名稱 (e.g. 個人 Telegram / 每月報告 Email)', 'Target name (e.g. Personal Telegram / Monthly Email)', 'ターゲット名 (例: 個人Telegram)')}
                 value={newChannel.name}
                 onChange={(e) => setNewChannel({ ...newChannel, name: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -2683,7 +2774,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         setNewChannel({ ...newChannel, events: next });
                       }}
                     />
-                    {ev.label}
+                    {tr(ev.zh, ev.en, ev.ja)}
                   </label>
                 );
               })}
@@ -2697,7 +2788,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   setNewChannel({ ...newChannel, ignore_rule_skips: e.target.checked })
                 }
               />
-              黑名單規則自動 Skip 靜音（只通知 LLM Skip，避免廣告推播洗版）
+              {tr('黑名單規則自動 Skip 靜音（只通知 LLM Skip，避免廣告推播洗版）', 'Mute blacklist rule skips (only notify on LLM skips to reduce noise)', 'ブラックリストによるスキップ通知をミュート')}
             </label>
 
             {newChannel.type === 'telegram' && (
@@ -2709,7 +2800,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     setNewChannel({ ...newChannel, interactive_bot: e.target.checked })
                   }
                 />
-                啟用雙向互動 Bot（通知附帶「改分類 / 刪除 / 補記」按鈕，且可直接傳訊息記數及查 /today /week /month）
+                {tr('啟用雙向互動 Bot（通知附帶「改分類 / 刪除 / 補記」按鈕，且可直接傳訊息記數及查 /today /week /month）', 'Enable interactive Telegram Bot (inline action buttons + natural-language quick entry & /today /week /month)', '双方向インタラクティブBotを有効化（インラインボタン・テキスト記帳・コマンド対応）')}
               </label>
             )}
 
@@ -2718,7 +2809,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 type="submit"
                 className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400"
               >
-                {editingChannelId ? '儲存 Channel 修改' : '新增通知 Channel'}
+                {editingChannelId ? tr('儲存 Channel 修改', 'Save Target Changes', 'ターゲットを更新') : tr('新增通知 Channel', 'Add Notification Target', '通知ターゲットを追加')}
               </button>
               {editingChannelId && (
                 <button
@@ -2726,7 +2817,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={cancelEditChannel}
                   className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs hover:bg-slate-700"
                 >
-                  取消
+                  {tr('取消', 'Cancel', 'キャンセル')}
                 </button>
               )}
             </div>
@@ -2746,15 +2837,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </span>
                   </div>
                   <div className="text-xs text-slate-400 mt-1">
-                    訂閱：{ch.events.join(', ')}
-                    {ch.config.ignore_rule_skips ? ' · 黑名單 Skip 靜音' : ''}
-                    {ch.type === 'telegram' && ch.config.interactive_bot ? ' · 🤖 雙向互動 Bot' : ''}
+                    {tr('訂閱：', 'Events: ', '購読イベント: ')}{ch.events.join(', ')}
+                    {ch.config.ignore_rule_skips ? tr(' · 黑名單 Skip 靜音', ' · Rule skips muted', ' · ルールスキップ消音') : ''}
+                    {ch.type === 'telegram' && ch.config.interactive_bot ? tr(' · 🤖 雙向互動 Bot', ' · 🤖 Interactive Bot', ' · 🤖 対話Bot') : ''}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => startEditChannel(ch)}
-                    title="編輯 Channel"
+                    title={tr('編輯 Channel', 'Edit target', '編集')}
                     className="p-1.5 text-slate-400 hover:text-emerald-300"
                   >
                     <Pencil className="w-4 h-4" />
@@ -2763,7 +2854,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     onClick={() => testChannel(ch.id)}
                     className="px-2.5 py-1 rounded-lg bg-sky-500/20 text-sky-300 text-xs font-medium"
                   >
-                    測試發送
+                    {tr('測試發送', 'Test', 'テスト送信')}
                   </button>
                   <button
                     onClick={() => toggleChannel(ch)}
@@ -2773,7 +2864,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         : 'bg-slate-800 text-slate-500'
                     }`}
                   >
-                    {ch.enabled ? '啟用' : '停用'}
+                    {ch.enabled ? tr('啟用', 'Enabled', '有効') : tr('停用', 'Disabled', '無効')}
                   </button>
                   <button
                     onClick={() => deleteChannel(ch.id)}
@@ -2791,7 +2882,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* Push Webhook / Device Automation (dedicated tab) */}
       {tab === 'push' && (
         <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-          <h2 className="text-sm font-semibold text-white">Push Webhook / 裝置自動化設定</h2>
+          <h2 className="text-sm font-semibold text-white">{tr('Push Webhook / 裝置自動化設定', 'Push Webhook / Device Automation', 'Push Webhook / デバイス自動化')}</h2>
           <div>
             <label className="block text-xs text-slate-400 mb-1">Endpoint URL (POST)</label>
             <div className="flex gap-2">
@@ -2803,11 +2894,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <button
                 onClick={() => {
                   navigator.clipboard.writeText(pushEndpoint);
-                  flash('已複製 Endpoint URL');
+                  flash(tr('已複製 Endpoint URL', 'Copied Endpoint URL', 'Endpoint URL をコピーしました'));
                 }}
                 className="px-3 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs flex items-center gap-1"
               >
-                <Copy className="w-3.5 h-3.5" /> 複製
+                <Copy className="w-3.5 h-3.5" /> {tr('複製', 'Copy', 'コピー')}
               </button>
             </div>
           </div>
@@ -2823,33 +2914,35 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <button
                 onClick={() => {
                   navigator.clipboard.writeText(settings.security.api_key);
-                  flash('已複製 API Key');
+                  flash(tr('已複製 API Key', 'Copied API Key', 'APIキーをコピーしました'));
                 }}
                 className="px-3 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs flex items-center gap-1"
               >
-                <Copy className="w-3.5 h-3.5" /> 複製
+                <Copy className="w-3.5 h-3.5" /> {tr('複製', 'Copy', 'コピー')}
               </button>
               <button
                 onClick={async () => {
-                  if (!confirm('重新產生 API Key 會令舊裝置自動化 / Webhook 失效，確定？')) return;
+                  if (!confirm(tr('重新產生 API Key 會令舊裝置自動化 / Webhook 失效，確定？', 'Regenerating the API key will invalidate existing automations/webhooks. Continue?', 'APIキーを再生成すると既存の自動化が無効になります。続行しますか？'))) return;
                   await api.rotateAPIKey();
                   onRefreshAll();
-                  flash('已更新 API Key');
+                  flash(tr('已更新 API Key', 'API Key rotated', 'APIキーを更新しました'));
                 }}
                 className="px-3 py-2 rounded-xl bg-amber-500/20 text-amber-300 text-xs flex items-center gap-1"
               >
-                <RefreshCw className="w-3.5 h-3.5" /> 重設
+                <RefreshCw className="w-3.5 h-3.5" /> {tr('重設', 'Rotate', '再生成')}
               </button>
             </div>
           </div>
 
           <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 space-y-1.5">
-            <div className="font-semibold text-white">自動化轉發設定步驟（支援 iOS 捷徑 / Android Tasker / MacroDroid / 任何 Webhook）：</div>
+            <div className="font-semibold text-white">
+              {tr('自動化轉發設定步驟（支援 iOS 捷徑 / Android Tasker / MacroDroid / 任何 Webhook）：', 'Automation Setup (iOS Shortcuts / Android Tasker / MacroDroid / Webhook):', '自動化転送の設定手順（iOSショートカット / Tasker / MacroDroid 対応）:')}
+            </div>
             <ol className="list-decimal list-inside space-y-1 text-slate-400">
-              <li>新增 HTTP 請求動作（例如 iOS 捷徑「取得 URL 的內容」或 Android Tasker HTTP Request）。</li>
-              <li>URL 貼上上面個 Endpoint，方法揀 <code className="text-emerald-300">POST</code>。</li>
-              <li>標頭 (Headers) 加 <code className="text-emerald-300">X-API-Key</code> = 上面嘅 API Key。</li>
-              <li>要求內文揀 JSON（加 <code className="text-emerald-300">app</code>、<code className="text-emerald-300">title</code>、<code className="text-emerald-300">body</code>），或直接傳純文字 <code className="text-emerald-300">text</code> 都得。</li>
+              <li>{tr('新增 HTTP 請求動作（例如 iOS 捷徑「取得 URL 的內容」或 Android Tasker HTTP Request）。', 'Add an HTTP Request action (e.g. "Get Contents of URL" in iOS Shortcuts or HTTP Request in Tasker).', 'HTTPリクエストアクションを追加します。')}</li>
+              <li>{tr('URL 貼上上面個 Endpoint，方法揀', 'Paste the Endpoint URL above and select method', '上記のEndpoint URLを貼り付け、メソッドに')}{' '}<code className="text-emerald-300">POST</code>.</li>
+              <li>{tr('標頭 (Headers) 加', 'Add header', 'ヘッダーに')}{' '}<code className="text-emerald-300">X-API-Key</code> = {tr('上面嘅 API Key。', 'the API key above.', '上記のAPIキーを設定。')}</li>
+              <li>{tr('要求內文揀 JSON（加 app、title、body），或直接傳純文字 text 都得。', 'Send JSON body with app, title, body — or a plain text field.', 'JSONボディに app, title, body（または text）を指定して送信します。')}</li>
             </ol>
           </div>
         </div>
