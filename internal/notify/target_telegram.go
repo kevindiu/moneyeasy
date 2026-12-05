@@ -73,12 +73,12 @@ func (t *TelegramTarget) Send(ctx context.Context, client *http.Client, cfg doma
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("telegram send: %s", strings.ReplaceAll(err.Error(), cfg.BotToken, "[REDACTED]"))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("telegram status %d: %s", resp.StatusCode, string(respBody))
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return fmt.Errorf("telegram status %d: %s", resp.StatusCode, strings.ReplaceAll(string(respBody), cfg.BotToken, "[REDACTED]"))
 	}
 	return nil
 }

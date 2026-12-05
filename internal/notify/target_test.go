@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kevindiu/moneyeasy/internal/db"
 	"github.com/kevindiu/moneyeasy/internal/domain"
@@ -138,5 +139,84 @@ func TestTargetRegistryAndPluggableDispatch(t *testing.T) {
 	// Verify EmailTarget validation rejects missing fields
 	if err := d.ValidateChannel(domain.NotificationChannel{Type: "email"}); err == nil {
 		t.Fatalf("expected email validation error when smtp_host/to_email missing")
+	}
+}
+
+func TestDispatcherMinAmountQuietHoursAndTemplate(t *testing.T) {
+	store, err := db.Open(t.TempDir() + "/notify_custom.db")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+
+	d := NewDispatcher(store)
+	custom := &customTestTarget{}
+	d.RegisterTarget(custom)
+
+	// Set clock to 02:30 UTC (inside overnight quiet hours 23:00..08:00)
+	d.nowFunc = func() time.Time {
+		return time.Date(2026, 12, 6, 2, 30, 0, 0, time.UTC)
+	}
+
+	if err := store.CreateChannel(ctx, &domain.NotificationChannel{
+		Name:    "Custom Filtered Target",
+		Type:    "custom_demo",
+		Enabled: true,
+		Events:  []string{EventExpenseRecorded, EventNeedsReview, EventBudgetAlert},
+		Config: domain.ChannelConfig{
+			Params:          map[string]string{"token": "tok"},
+			MinAmount:       50,
+			QuietHoursStart: "23:00",
+			QuietHoursEnd:   "08:00",
+			MessageTemplate: "{{merchant}} :: {{amount}} {{currency}}",
+		},
+	}); err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+
+	// 1. Expense during quiet hours -> muted
+	d.Dispatch(ctx, NotificationEvent{
+		Type:        EventExpenseRecorded,
+		Title:       "Original Title",
+		Transaction: &domain.Transaction{Amount: 100, Currency: "USD", Merchant: "Dinner"},
+	})
+	if len(custom.sentTitles) != 0 {
+		t.Fatalf("expected expense muted during quiet hours, got %v", custom.sentTitles)
+	}
+
+	// 2. Budget alert during quiet hours -> bypasses quiet hours and uses custom template
+	d.Dispatch(ctx, NotificationEvent{
+		Type:        EventBudgetAlert,
+		Title:       "Budget Alert",
+		Transaction: &domain.Transaction{Amount: 100, Currency: "USD", Merchant: "Dinner"},
+	})
+	if len(custom.sentTitles) != 1 || custom.sentTitles[0] != "Dinner :: 100.00 USD" {
+		t.Fatalf("expected budget alert with custom template, got %v", custom.sentTitles)
+	}
+
+	// 3. Move clock outside quiet hours (14:00 UTC)
+	d.nowFunc = func() time.Time {
+		return time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)
+	}
+
+	// 4. Below MinAmount (20 < 50) -> skipped
+	d.Dispatch(ctx, NotificationEvent{
+		Type:        EventExpenseRecorded,
+		Title:       "Small Coffee",
+		Transaction: &domain.Transaction{Amount: 20, Currency: "USD", Merchant: "Coffee Shop"},
+	})
+	if len(custom.sentTitles) != 1 {
+		t.Fatalf("expected below MinAmount skipped, got %v", custom.sentTitles)
+	}
+
+	// 5. Above MinAmount (75.50 >= 50) outside quiet hours -> sent with custom template
+	d.Dispatch(ctx, NotificationEvent{
+		Type:        EventExpenseRecorded,
+		Title:       "Groceries",
+		Transaction: &domain.Transaction{Amount: 75.5, Currency: "USD", Merchant: "Supermarket"},
+	})
+	if len(custom.sentTitles) != 2 || custom.sentTitles[1] != "Supermarket :: 75.50 USD" {
+		t.Fatalf("expected templated expense notification, got %v", custom.sentTitles)
 	}
 }

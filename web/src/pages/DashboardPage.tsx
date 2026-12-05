@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, Inbox, TrendingUp } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, Inbox, Sparkles, TrendingUp, X } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type { DashboardPeriod, DashboardSummary, RawEventStatus, Transaction, TxType } from '../types';
@@ -8,7 +8,12 @@ interface DashboardPageProps {
   refreshKey: number;
   onNavigate: (
     tab: 'dashboard' | 'transactions' | 'inbox' | 'csv' | 'settings',
-    opts?: { inboxStatus?: '' | RawEventStatus },
+    opts?: {
+      inboxStatus?: '' | RawEventStatus;
+      txCategoryId?: string;
+      txMonth?: string;
+      settingsTab?: string;
+    },
   ) => void;
   onOpenQuickAdd: () => void;
   onEditTx: (tx: Transaction) => void;
@@ -79,6 +84,7 @@ export function getTxTypeMeta(txType?: TxType, t?: (k: string) => string) {
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   refreshKey,
   onNavigate,
+  onOpenQuickAdd,
   onEditTx,
 }) => {
   const { t, tr } = useI18n();
@@ -87,10 +93,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [selectedBarIdx, setSelectedBarIdx] = useState<number | null>(null);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(
+    () => localStorage.getItem('moneyeasy_onboarding_dismissed') === '1',
+  );
 
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setSelectedBarIdx(null);
     api
       .getDashboard(period, anchorDate)
       .then((res) => {
@@ -173,6 +184,61 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       )}
 
+      {/* Quick Start Onboarding Card (shown when empty and not dismissed) */}
+      {!loading && summary && summary.transaction_count === 0 && !onboardingDismissed && (
+        <div className="p-4 rounded-2xl bg-slate-900 border border-emerald-500/30 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
+              <Sparkles className="w-4 h-4" />
+              {tr('歡迎使用 MoneyEasy！3 步快速開始', 'Welcome to MoneyEasy! Quick Start', 'MoneyEasy へようこそ！3ステップ設定')}
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss quick start"
+              onClick={() => {
+                localStorage.setItem('moneyeasy_onboarding_dismissed', '1');
+                setOnboardingDismissed(true);
+              }}
+              className="p-1 rounded-lg text-slate-500 hover:text-slate-300"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              onClick={() => onNavigate('settings', { settingsTab: 'general' })}
+              className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-emerald-500/40 text-left transition"
+            >
+              <div className="text-xs font-semibold text-white">1. {tr('揀地區與貨幣', 'Region & Currency', '地域・通貨設定')}</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                {tr('一鍵套用預設貨幣、時區同付款方式', 'Apply currency, timezone & payment methods', '通貨・タイムゾーンを一括設定')}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('settings', { settingsTab: 'llm' })}
+              className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-emerald-500/40 text-left transition"
+            >
+              <div className="text-xs font-semibold text-white">2. {tr('設定 AI / 自動入帳', 'Connect AI & Ingest', 'AI・自動記帳連携')}</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                {tr('填入 Gemini / OpenAI Key 啟用自動解析', 'Add LLM key for Push / Email parsing', 'APIキーを設定して自動解析を有効化')}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenQuickAdd}
+              className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 text-left transition"
+            >
+              <div className="text-xs font-semibold text-emerald-300">3. {tr('記第一筆數', 'Add First Entry', '最初の取引を記録')}</div>
+              <div className="text-[11px] text-emerald-200/70 mt-0.5">
+                {tr('試下用「一句話快速填表」即時入數', 'Try natural-language quick entry now', '自然言語クイック入力を試す')}
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Alerts for Needs Review / Skipped */}
       {summary && summary.needs_review_count > 0 && (
         <button
@@ -224,6 +290,29 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               {formatMoney(summary?.net_amount || 0, summary?.currency || 'USD')}
             </div>
           )}
+          {period === 'month' && (summary?.monthly_budget || 0) > 0 && (() => {
+            const budget = summary!.monthly_budget!;
+            const pct = Math.max(0, ((summary?.total_amount || 0) / budget) * 100);
+            const warnAt = summary?.budget_alert_threshold || 80;
+            const barColor = pct >= 100 ? 'bg-red-500' : pct >= warnAt ? 'bg-amber-400' : 'bg-emerald-400';
+            const textColor = pct >= 100 ? 'text-red-300' : pct >= warnAt ? 'text-amber-300' : 'text-emerald-300';
+            return (
+              <div className="mt-2.5 pt-2 border-t border-emerald-500/20">
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span className="text-slate-400">
+                    {tr('全月預算', 'Monthly Budget', '月間予算')} {formatMoney(budget, summary?.currency || 'USD')}
+                  </span>
+                  <span className={`font-semibold tabular-nums ${textColor}`}>{pct.toFixed(0)}%</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${barColor}`}
+                    style={{ width: `${Math.min(100, pct)}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         <button
@@ -274,66 +363,98 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       </div>
 
       {/* Daily Trend Bar Chart */}
-      {summary && summary.daily_trend.length > 0 && (
-        <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-200">{t(`dashboard.trend.${period}`)}</h2>
-            <span className="text-xs text-slate-500">{displayLabel}</span>
-          </div>
-          <div className="flex items-end gap-1 h-24">
-            {summary.daily_trend.map((d, idx) => {
-              const barAmt = Math.max(0, d.total_amount);
-              const pct = Math.max(4, Math.round((barAmt / maxDaily) * 100));
-              const tickLabel =
-                period === 'day'
-                  ? idx % 4 === 0
-                    ? d.date.slice(0, 2)
-                    : ''
-                  : period === 'week'
-                    ? d.date.slice(5)
-                    : period === 'year'
-                      ? String(Number(d.date.slice(-2)))
-                      : Number(d.date.slice(-2)) % 5 === 0
+      {summary && summary.daily_trend.length > 0 && (() => {
+        const activeBar = selectedBarIdx !== null ? summary.daily_trend[selectedBarIdx] : null;
+        return (
+          <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h2 className="text-sm font-semibold text-white">{t(`dashboard.trend.${period}`)}</h2>
+              {activeBar ? (
+                <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 tabular-nums">
+                  {activeBar.date}: {formatMoney(activeBar.total_amount, summary.currency)} ({tr(`${activeBar.count}筆`, `${activeBar.count} tx`, `${activeBar.count}件`)})
+                </span>
+              ) : (
+                <span className="text-xs text-slate-500">{displayLabel}</span>
+              )}
+            </div>
+            <div className="flex items-end gap-1 h-24">
+              {summary.daily_trend.map((d, idx) => {
+                const barAmt = Math.max(0, d.total_amount);
+                const pct = Math.max(4, Math.round((barAmt / maxDaily) * 100));
+                const isSelected = selectedBarIdx === idx;
+                const tickLabel =
+                  period === 'day'
+                    ? idx % 4 === 0
+                      ? d.date.slice(0, 2)
+                      : ''
+                    : period === 'week'
+                      ? d.date.slice(5)
+                      : period === 'year'
                         ? String(Number(d.date.slice(-2)))
-                        : '';
-              return (
-                <div
-                  key={d.date}
-                  title={`${d.date}: ${formatMoney(d.total_amount, summary.currency)} (${tr(`${d.count}筆`, `${d.count} tx`, `${d.count}件`)})`}
-                  className="flex-1 flex flex-col items-center justify-end h-full group"
-                >
-                  <div
-                    className={`w-full rounded-t-sm transition-all ${
-                      barAmt > 0
-                        ? 'bg-emerald-500/80 group-hover:bg-emerald-400'
-                        : 'bg-slate-800/70'
-                    }`}
-                    style={{ height: barAmt > 0 ? `${pct}%` : '3px' }}
-                  />
-                  {tickLabel && (
-                    <span className="text-[9px] text-slate-500 mt-1">{tickLabel}</span>
-                  )}
-                </div>
-              );
-            })}
+                        : Number(d.date.slice(-2)) % 5 === 0
+                          ? String(Number(d.date.slice(-2)))
+                          : '';
+                return (
+                  <button
+                    key={d.date}
+                    type="button"
+                    onClick={() => setSelectedBarIdx(isSelected ? null : idx)}
+                    onMouseEnter={() => setSelectedBarIdx(idx)}
+                    title={`${d.date}: ${formatMoney(d.total_amount, summary.currency)} (${tr(`${d.count}筆`, `${d.count} tx`, `${d.count}件`)})`}
+                    className="flex-1 flex flex-col items-center justify-end h-full group focus:outline-none"
+                  >
+                    <div
+                      className={`w-full rounded-t-sm transition-all ${
+                        isSelected
+                          ? 'bg-emerald-300 ring-1 ring-emerald-200/70'
+                          : barAmt > 0
+                            ? 'bg-emerald-500/80 group-hover:bg-emerald-400'
+                            : 'bg-slate-800/70'
+                      }`}
+                      style={{ height: barAmt > 0 ? `${pct}%` : '3px' }}
+                    />
+                    {tickLabel && (
+                      <span className="text-[9px] text-slate-500 mt-1">{tickLabel}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Category Breakdown */}
       <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
-        <h2 className="text-sm font-semibold text-slate-200 mb-3">{t('dashboard.categoryBreakdown')}</h2>
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold text-white">{t('dashboard.categoryBreakdown')}</h2>
+          {summary && summary.category_breakdown.length > 0 && (
+            <span className="text-[11px] text-slate-500">
+              {tr('點擊分類查看細項', 'Tap category to filter', 'タップで明細を表示')}
+            </span>
+          )}
+        </div>
         {!summary || summary.category_breakdown.length === 0 ? (
           <p className="text-sm text-slate-500 py-4 text-center">{t('dashboard.noCategoryData')}</p>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2">
             {summary.category_breakdown.map((c) => {
               const pct =
                 summary.total_amount > 0
                   ? Math.round((c.total_amount / summary.total_amount) * 100)
                   : 0;
               return (
-                <div key={c.category_id} className="space-y-1">
+                <button
+                  key={c.category_id}
+                  type="button"
+                  onClick={() =>
+                    onNavigate('transactions', {
+                      txCategoryId: c.category_id,
+                      txMonth: period === 'month' && (summary.billing_cycle_start_day || 1) === 1 ? summary.month : '',
+                    })
+                  }
+                  className="w-full text-left p-2 -mx-2 rounded-xl hover:bg-slate-800/50 transition space-y-1"
+                >
                   <div className="flex items-center justify-between text-sm">
                     <div className="flex items-center gap-2">
                       <span>{c.category_icon}</span>
@@ -370,7 +491,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       }}
                     />
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -380,7 +501,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       {/* Recent Transactions */}
       <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-semibold text-slate-200">{t('dashboard.recentTx')}</h2>
+          <h2 className="text-sm font-semibold text-white">{t('dashboard.recentTx')}</h2>
           <button
             onClick={() => onNavigate('transactions')}
             className="text-xs text-emerald-400 hover:text-emerald-300"

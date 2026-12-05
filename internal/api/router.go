@@ -2,10 +2,12 @@ package api
 
 import (
 	"crypto/subtle"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -13,18 +15,50 @@ import (
 	"github.com/kevindiu/moneyeasy/internal/domain"
 )
 
+func redactedRequestLogger(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		next.ServeHTTP(ww, r)
+		uri := r.URL.Path
+		if q := r.URL.Query(); len(q) > 0 {
+			if q.Has("api_key") {
+				q.Set("api_key", "[REDACTED]")
+			}
+			uri += "?" + q.Encode()
+		}
+		log.Printf("%s %s %d %s", r.Method, uri, ww.Status(), time.Since(start).Round(time.Millisecond))
+	})
+}
+
+func parseAllowedOrigins() []string {
+	raw := strings.TrimSpace(os.Getenv("ALLOWED_ORIGINS"))
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if o := strings.TrimSpace(part); o != "" {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 func (s *Server) Router(staticDir string) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RealIP)
-	r.Use(middleware.Logger)
+	r.Use(redactedRequestLogger)
 	r.Use(middleware.Recoverer)
-	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   []string{"*"},
-		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-API-Key", "X-App-Password"},
-		AllowCredentials: false,
-		MaxAge:           300,
-	}))
+	if origins := parseAllowedOrigins(); len(origins) > 0 {
+		r.Use(cors.Handler(cors.Options{
+			AllowedOrigins:   origins,
+			AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+			AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-API-Key", "X-App-Password"},
+			AllowCredentials: false,
+			MaxAge:           300,
+		}))
+	}
 
 	r.Route("/api/v1", func(api chi.Router) {
 		api.Get("/health", s.handleHealth)
@@ -86,6 +120,7 @@ func (s *Server) Router(staticDir string) http.Handler {
 
 			ui.Get("/settings", s.handleGetSettings)
 			ui.Get("/settings/llm/providers", s.handleListLLMProviders)
+			ui.Post("/settings/llm/models", s.handleListLLMModels)
 			ui.Get("/settings/llm/defaults", s.handleGetLLMDefaults)
 			ui.Post("/settings/llm/test", s.handleTestLLM)
 			ui.Put("/settings/{key}", s.handleUpdateSetting)

@@ -165,13 +165,16 @@ func (b *TelegramBotService) pollOnce(ctx context.Context, token string) error {
 	}
 	resp, err := b.client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("telegram poll: %s", strings.ReplaceAll(err.Error(), token, "[REDACTED]"))
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("telegram getUpdates status %d: %s", resp.StatusCode, strings.ReplaceAll(string(body), token, "[REDACTED]"))
 	}
 	var parsed struct {
 		OK     bool       `json:"ok"`
@@ -254,8 +257,8 @@ func (b *TelegramBotService) handleMessage(ctx context.Context, token string, ms
 			b.sendMessage(ctx, token, chatStr, "❌ "+err.Error(), nil)
 			return
 		}
-		reply := fmt.Sprintf("💸 已記帳：%s %.0f %s\n分類：%s %s\n付款：%s",
-			tx.Merchant, tx.Amount, tx.Currency, tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod)
+		reply := fmt.Sprintf("💸 已記帳：%s %s %s\n分類：%s %s\n付款：%s",
+			tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency, tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod)
 		kb := buildInlineKeyboard(NotificationEvent{Type: EventExpenseRecorded, Transaction: tx})
 		b.sendMessage(ctx, token, chatStr, reply, kb)
 	}
@@ -333,8 +336,8 @@ func (b *TelegramBotService) handleCallback(ctx context.Context, token string, c
 			return
 		}
 		b.answerCallback(ctx, token, cb.ID, "已改為 "+tx.CategoryName)
-		newText := fmt.Sprintf("💸 已記帳：%s %.0f %s\n分類：%s %s (已更新)\n付款：%s",
-			tx.Merchant, tx.Amount, tx.Currency, tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod)
+		newText := fmt.Sprintf("💸 已記帳：%s %s %s\n分類：%s %s (已更新)\n付款：%s",
+			tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency, tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod)
 		kb := buildInlineKeyboard(NotificationEvent{Type: EventExpenseRecorded, Transaction: tx})
 		b.editMessage(ctx, token, chatStr, msgID, newText, kb)
 
@@ -355,8 +358,8 @@ func (b *TelegramBotService) handleCallback(ctx context.Context, token string, c
 			return
 		}
 		b.answerCallback(ctx, token, cb.ID, "補記成功！")
-		newText := fmt.Sprintf("✅ 已補記帳：%s %.0f %s\n分類：%s %s\n付款：%s",
-			tx.Merchant, tx.Amount, tx.Currency, tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod)
+		newText := fmt.Sprintf("✅ 已補記帳：%s %s %s\n分類：%s %s\n付款：%s",
+			tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency, tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod)
 		kb := buildInlineKeyboard(NotificationEvent{Type: EventExpenseRecorded, Transaction: tx})
 		b.editMessage(ctx, token, chatStr, msgID, newText, kb)
 	}

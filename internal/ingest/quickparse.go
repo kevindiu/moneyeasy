@@ -34,38 +34,29 @@ var (
 		Keywords []string
 		Method   string
 	}{
-		{Keywords: []string{"paypay", "ペイペイ"}, Method: "PayPay"},
-		{Keywords: []string{"suica", "pasmo", "icoca"}, Method: "Suica / IC"},
-		{Keywords: []string{"fps", "轉數快"}, Method: "FPS 轉數快"},
-		{Keywords: []string{"octopus", "八達通"}, Method: "Octopus 八達通"},
-		{Keywords: []string{"payme"}, Method: "PayMe"},
-		{Keywords: []string{"alipayhk", "alipay", "支付寶"}, Method: "AlipayHK"},
-		{Keywords: []string{"line pay", "linepay"}, Method: "LINE Pay"},
-		{Keywords: []string{"街口支付", "街口"}, Method: "街口支付"},
-		{Keywords: []string{"悠遊卡", "easycard"}, Method: "悠遊卡"},
 		{Keywords: []string{"apple pay", "applepay"}, Method: "Apple Pay"},
 		{Keywords: []string{"google pay", "googlepay"}, Method: "Google Pay"},
 		{Keywords: []string{"debit"}, Method: "Debit Card"},
-		{Keywords: []string{"credit", "card", "visa", "master", "amex", "jcb", "rakuten", "smbc", "信用卡", "卡"}, Method: "Credit Card"},
-		{Keywords: []string{"bank transfer", "銀行轉帳"}, Method: "Bank Transfer"},
+		{Keywords: []string{"credit", "card", "信用卡"}, Method: "Credit Card"},
+		{Keywords: []string{"bank transfer", "銀行轉帳", "振込"}, Method: "Bank Transfer"},
 		{Keywords: []string{"cash", "現金", "現兜"}, Method: "Cash"},
 	}
 	categoryKeywordHints = []struct {
 		Keywords   []string
 		CategoryID string
 	}{
-		{Keywords: []string{"拉麵", "ラーメン", "吉野家", "午餐", "晚餐", "早餐", "食飯", "餐廳", "cafe", "咖啡", "starbucks", "麥當勞", "壽司", "居酒屋"}, CategoryID: "cat_food"},
-		{Keywords: []string{"便利店", "7-11", "7-eleven", "lawson", "familymart", "セブン", "ローソン", "ファミリー"}, CategoryID: "cat_konbini"},
-		{Keywords: []string{"jr", "地鐵", "電車", "巴士", "的士", "taxi", "uber", "交通", "suica", "車費"}, CategoryID: "cat_transport"},
-		{Keywords: []string{"amazon", "uniqlo", "購物", "買衫", "網購"}, CategoryID: "cat_shopping"},
-		{Keywords: []string{"電影", "戲飛", "game", "遊戲", "netflix", "spotify", "娛樂"}, CategoryID: "cat_entertainment"},
-		{Keywords: []string{"藥妝", "日用品", "超市", "donki", "aeon", "業務スーパー"}, CategoryID: "cat_daily"},
-		{Keywords: []string{"診所", "醫院", "藥房", "睇醫生", "醫療"}, CategoryID: "cat_medical"},
-		{Keywords: []string{"電費", "水費", "煤氣", "租金", "上網", "電話費"}, CategoryID: "cat_utilities"},
+		{Keywords: []string{"lunch", "dinner", "breakfast", "coffee", "cafe", "restaurant", "拉麵", "ラーメン", "午餐", "晚餐", "早餐", "食飯", "餐廳", "咖啡", "壽司", "居酒屋"}, CategoryID: "cat_food"},
+		{Keywords: []string{"convenience", "便利店", "コンビニ"}, CategoryID: "cat_konbini"},
+		{Keywords: []string{"subway", "metro", "train", "bus", "taxi", "地鐵", "電車", "巴士", "的士", "交通", "車費"}, CategoryID: "cat_transport"},
+		{Keywords: []string{"shopping", "購物", "買衫", "網購"}, CategoryID: "cat_shopping"},
+		{Keywords: []string{"movie", "cinema", "game", "streaming", "電影", "戲飛", "遊戲", "娛樂"}, CategoryID: "cat_entertainment"},
+		{Keywords: []string{"grocery", "groceries", "supermarket", "藥妝", "日用品", "超市"}, CategoryID: "cat_daily"},
+		{Keywords: []string{"clinic", "hospital", "doctor", "medical", "診所", "醫院", "藥房", "睇醫生", "醫療"}, CategoryID: "cat_medical"},
+		{Keywords: []string{"rent", "electric", "water", "internet", "phone", "電費", "水費", "煤氣", "租金", "上網", "電話費"}, CategoryID: "cat_utilities"},
 	}
 )
 
-// ParseNaturalText parses a short user phrase (e.g. "頭先吉野家 650 PayPay") into structured fields.
+// ParseNaturalText parses a short user phrase (e.g. "Coffee 6.50 Credit Card") into structured fields.
 func (p *Pipeline) ParseNaturalText(ctx context.Context, text string) (*QuickParseResult, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -183,7 +174,7 @@ func (p *Pipeline) RecordNaturalText(ctx context.Context, text, source string) (
 	if source != "telegram" {
 		p.notify(notify.NotificationEvent{
 			Type:        notify.EventExpenseRecorded,
-			Title:       fmt.Sprintf("💸 已記帳 (%s)：%s %.0f %s", source, tx.Merchant, tx.Amount, tx.Currency),
+			Title:       fmt.Sprintf("💸 已記帳 (%s)：%s %s %s", source, tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
 			Message:     fmt.Sprintf("分類：%s %s\n付款：%s", tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod),
 			Transaction: tx,
 		})

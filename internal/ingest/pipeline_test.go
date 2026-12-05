@@ -68,7 +68,7 @@ func TestAppWhitelistAndBlacklist(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 
-	// Add an app whitelist for PayPay only
+	// Add an app whitelist for PayPay only, and a custom categorize rule
 	if err := store.CreateRule(ctx, &domain.Rule{
 		Name:      "Only PayPay",
 		Scope:     "push",
@@ -79,6 +79,18 @@ func TestAppWhitelistAndBlacklist(t *testing.T) {
 		Enabled:   true,
 	}); err != nil {
 		t.Fatalf("create rule: %v", err)
+	}
+	if err := store.CreateRule(ctx, &domain.Rule{
+		Name:      "Convenience Store Rule",
+		Scope:     "all",
+		RuleType:  "categorize",
+		Pattern:   "セブン-イレブン|7-Eleven",
+		MatchType: "regex",
+		Action:    domain.RuleAction{CategoryID: "cat_konbini"},
+		Priority:  20,
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("create categorize rule: %v", err)
 	}
 
 	mock := &mockLLM{res: &llm.ExtractResult{IsExpense: true, Confidence: 0.95, Amount: 1200, Merchant: "Test"}}
@@ -207,5 +219,89 @@ func TestHardAndFuzzyDuplicateDetection(t *testing.T) {
 	}
 	if r3.Event.Status != domain.EventStatusDuplicate {
 		t.Fatalf("expected fuzzy duplicate, got %s", r3.Event.Status)
+	}
+}
+
+func TestDedupRespectsTxTypeAndMerchant(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	nextRes := &llm.ExtractResult{
+		IsExpense:          true,
+		TxType:             domain.TxTypeExpense,
+		Confidence:         0.95,
+		Amount:             12.50,
+		Currency:           "USD",
+		Merchant:           "Coffee Shop",
+		OccurredAt:         now,
+		PaymentMethod:      "Credit Card",
+		CategorySuggestion: "飲食",
+	}
+	p := NewPipeline(store, nil)
+	p.SetLLMFactory(func(_ domain.LLMSettings) (llm.Provider, error) {
+		return &mockLLM{res: nextRes}, nil
+	})
+
+	// 1. Initial expense recorded
+	r1, err := p.ProcessPush(ctx, PushInput{App: "BankApp", Body: "Spent 12.50 at Coffee Shop"})
+	if err != nil || r1.Event.Status != domain.EventStatusRecorded {
+		t.Fatalf("expected expense recorded, got err=%v status=%v", err, r1)
+	}
+
+	// 2. Same amount + merchant but tx_type=refund -> MUST NOT be dropped as duplicate
+	nextRes.TxType = domain.TxTypeRefund
+	r2, err := p.ProcessPush(ctx, PushInput{App: "BankApp", Body: "Refunded 12.50 from Coffee Shop"})
+	if err != nil || r2.Event.Status != domain.EventStatusRecorded || r2.Transaction.TxType != domain.TxTypeRefund {
+		t.Fatalf("expected refund recorded separately, got err=%v status=%s tx=%+v", err, r2.Event.Status, r2.Transaction)
+	}
+
+	// 3. Same amount + tx_type=expense but DIFFERENT merchant -> MUST NOT be dropped when EnableFuzzyMerchant=true
+	nextRes.TxType = domain.TxTypeExpense
+	nextRes.Merchant = "City Subway"
+	r3, err := p.ProcessPush(ctx, PushInput{App: "BankApp", Body: "Spent 12.50 at City Subway"})
+	if err != nil || r3.Event.Status != domain.EventStatusRecorded {
+		t.Fatalf("expected different merchant recorded separately, got err=%v status=%s", err, r3.Event.Status)
+	}
+}
+
+func TestBillingCycleDashboardAndBudgetConfig(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	if err := store.SaveSetting(ctx, "general", domain.GeneralSettings{
+		DefaultCurrency:      "USD",
+		Timezone:             "UTC",
+		PaymentMethods:       []string{"Credit Card"},
+		BillingCycleStartDay: 25,
+		MonthlyBudget:        500,
+		BudgetAlertThreshold: 80,
+		CommonTags:           []string{"travel", "fixed"},
+	}); err != nil {
+		t.Fatalf("SaveSetting general: %v", err)
+	}
+
+	// Transaction on Dec 26 should belong to 2026-12 cycle (2026-12-25 ~ 2027-01-24)
+	if err := store.CreateTransaction(ctx, &domain.Transaction{
+		TxType:     domain.TxTypeExpense,
+		Amount:     120,
+		Currency:   "USD",
+		Merchant:   "Coffee Shop",
+		CategoryID: "cat_food",
+		OccurredAt: time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC),
+		Source:     "manual",
+	}); err != nil {
+		t.Fatalf("CreateTransaction: %v", err)
+	}
+
+	summary, err := store.GetDashboardForPeriod(ctx, "month", "2026-12")
+	if err != nil {
+		t.Fatalf("GetDashboardForPeriod: %v", err)
+	}
+	if summary.PeriodStart != "2026-12-25" || summary.PeriodEnd != "2027-01-24" {
+		t.Fatalf("expected billing cycle 2026-12-25..2027-01-24, got %s..%s", summary.PeriodStart, summary.PeriodEnd)
+	}
+	if summary.MonthlyBudget != 500 || summary.BillingCycleStartDay != 25 || summary.TotalAmount != 120 {
+		t.Fatalf("unexpected summary: %+v", summary)
 	}
 }

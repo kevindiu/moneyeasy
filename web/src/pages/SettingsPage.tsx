@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Bell,
   Bot,
   CalendarClock,
@@ -8,6 +10,8 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   Filter,
   GitMerge,
@@ -51,6 +55,8 @@ interface SettingsPageProps {
   settings: AllSettings;
   categories: Category[];
   appVersion?: string;
+  initialTab?: string;
+  onTabChange?: (tab: string) => void;
   onRefreshAll: () => void;
 }
 
@@ -75,6 +81,7 @@ const ALL_EVENTS = [
   { id: 'event.skipped', zh: '略過通知 (Skipped)', en: 'Event Skipped', ja: 'スキップ通知 (Skipped)' },
   { id: 'event.duplicate', zh: '重覆攔截 (Duplicate)', en: 'Duplicate Blocked', ja: '重複ブロック (Duplicate)' },
   { id: 'event.needs_review', zh: '待人工確認 (Needs Review)', en: 'Needs Review', ja: '要確認 (Needs Review)' },
+  { id: 'budget.alert', zh: '預算警戒 / 超支 (Budget Alert)', en: 'Budget Alert', ja: '予算アラート (Budget Alert)' },
   { id: 'csv.imported', zh: 'CSV 匯入完成 (CSV Imported)', en: 'CSV Imported', ja: 'CSV取込完了 (CSV Imported)' },
 ];
 
@@ -82,12 +89,34 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
   categories,
   appVersion,
+  initialTab,
+  onTabChange,
   onRefreshAll,
 }) => {
   const { lang, setLang, t, tr } = useI18n();
-  const [tab, setTab] = useState<SettingsTab>('general');
-  const [mobileShowMenu, setMobileShowMenu] = useState(true);
+  const [tab, setTabState] = useState<SettingsTab>(() => (initialTab as SettingsTab) || 'general');
+  const [mobileShowMenu, setMobileShowMenu] = useState(!initialTab);
   const [msg, setMsg] = useState('');
+  const toastTimerRef = useRef<number | null>(null);
+
+  const setTab = (next: SettingsTab) => {
+    setTabState(next);
+    onTabChange?.(next);
+  };
+
+  useEffect(() => {
+    if (initialTab && initialTab !== tab) {
+      setTabState(initialTab as SettingsTab);
+      setMobileShowMenu(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTab]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   // General
   const [currency, setCurrency] = useState(settings.general.default_currency || 'USD');
@@ -95,6 +124,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [presets, setPresets] = useState<RegionPreset[]>([]);
   const [applyingPreset, setApplyingPreset] = useState<string | null>(null);
   const [pmInput, setPmInput] = useState((settings.general.payment_methods || []).join(', '));
+  const [billingStartDay, setBillingStartDay] = useState(String(settings.general.billing_cycle_start_day || 1));
+  const [monthlyBudget, setMonthlyBudget] = useState(String(settings.general.monthly_budget || 0));
+  const [budgetAlertThreshold, setBudgetAlertThreshold] = useState(
+    String(settings.general.budget_alert_threshold ?? 80),
+  );
+  const [commonTagsInput, setCommonTagsInput] = useState((settings.general.common_tags || []).join(', '));
   const [newCatName, setNewCatName] = useState('');
   const [newCatIcon, setNewCatIcon] = useState('🏷️');
   const [newCatColor, setNewCatColor] = useState('#10b981');
@@ -105,6 +140,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   // LLM
   const [llm, setLLM] = useState(settings.llm);
   const [llmProviders, setLlmProviders] = useState<LLMProviderMeta[]>([]);
+  const [dynamicModels, setDynamicModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelsError, setModelsError] = useState('');
 
   // Recurring Rules
   const [recurringRules, setRecurringRules] = useState<RecurringRule[]>([]);
@@ -125,12 +163,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   });
   const [newRec, setNewRec] = useState(emptyRecForm);
   const [llmTesting, setLlmTesting] = useState(false);
-  const [llmTestSample, setLlmTestSample] = useState('You spent 85.00 at Starbucks using Credit Card.');
+  const [llmTestSample, setLlmTestSample] = useState('You spent 85.00 at Coffee Shop using Credit Card.');
+  const [showAPIKey, setShowAPIKey] = useState(false);
   const [llmTestResult, setLlmTestResult] = useState<{
     ok: boolean;
     latency_ms: number;
     error?: string;
-    extracted?: unknown;
+    result?: unknown;
   } | null>(null);
 
   // Dedup
@@ -227,7 +266,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     fields: {} as Record<string, string>,
     ignore_rule_skips: false,
     interactive_bot: defaultType === 'telegram',
-    events: ['expense.recorded', 'event.skipped', 'event.needs_review'],
+    min_amount: '',
+    quiet_hours_start: '',
+    quiet_hours_end: '',
+    message_template: '',
+    events: ['expense.recorded', 'event.skipped', 'event.needs_review', 'budget.alert'],
   });
   const [newChannel, setNewChannel] = useState(() => emptyChannelForm('telegram'));
 
@@ -249,11 +292,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   );
   const [reportPreview, setReportPreview] = useState<ReportData | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
+  const [reportFilterPeriod, setReportFilterPeriod] = useState<'daily' | 'weekly' | 'monthly' | 'custom'>('monthly');
+  const [reportFromDate, setReportFromDate] = useState(() => {
+    const d = new Date();
+    d.setDate(1);
+    return d.toISOString().slice(0, 10);
+  });
+  const [reportToDate, setReportToDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportTag, setReportTag] = useState('');
+  const [reportPM, setReportPM] = useState('');
+  const [reportExcludeCats, setReportExcludeCats] = useState<string[]>([]);
+  const [reportFilterUseAI, setReportFilterUseAI] = useState(false);
 
   useEffect(() => {
     setCurrency(settings.general.default_currency || 'USD');
     setTimezone(settings.general.timezone || 'UTC');
     setPmInput((settings.general.payment_methods || []).join(', '));
+    setBillingStartDay(String(settings.general.billing_cycle_start_day || 1));
+    setMonthlyBudget(String(settings.general.monthly_budget || 0));
+    setBudgetAlertThreshold(String(settings.general.budget_alert_threshold ?? 80));
+    setCommonTagsInput((settings.general.common_tags || []).join(', '));
     setLLM(settings.llm);
     setDedup(settings.dedup);
     if (settings.email) {
@@ -291,7 +349,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const flash = (text: string) => {
     setMsg(text);
-    setTimeout(() => setMsg(''), 3500);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setMsg('');
+      toastTimerRef.current = null;
+    }, 3500);
   };
 
   const applyPreset = async (preset: RegionPreset) => {
@@ -314,13 +378,40 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    const common_tags = commonTagsInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedDay = Math.min(28, Math.max(1, Number(billingStartDay) || 1));
+    const parsedBudget = Math.max(0, Number(monthlyBudget) || 0);
+    const parsedThreshold = Math.min(100, Math.max(0, Number(budgetAlertThreshold) || 0));
     await api.updateGeneralSettings({
       default_currency: currency.trim().toUpperCase() || 'USD',
       timezone: timezone.trim() || 'UTC',
       payment_methods,
+      billing_cycle_start_day: parsedDay,
+      monthly_budget: parsedBudget,
+      budget_alert_threshold: parsedThreshold,
+      common_tags,
     });
     onRefreshAll();
     flash(tr('✅ 已儲存一般設定', '✅ General settings saved', '✅ 基本設定を保存しました'));
+  };
+
+  const moveCategory = async (index: number, delta: -1 | 1) => {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= categories.length) return;
+    const current = categories[index];
+    const sibling = categories[targetIdx];
+    const curOrder = current.sort_order ?? index + 1;
+    const sibOrder = sibling.sort_order ?? targetIdx + 1;
+    const nextCurOrder = curOrder === sibOrder ? targetIdx + 1 : sibOrder;
+    const nextSibOrder = curOrder === sibOrder ? index + 1 : curOrder;
+    await Promise.all([
+      api.updateCategory(current.id, { ...current, sort_order: nextCurOrder }),
+      api.updateCategory(sibling.id, { ...sibling, sort_order: nextSibOrder }),
+    ]);
+    onRefreshAll();
   };
 
   const addCategory = async (e: React.FormEvent) => {
@@ -365,6 +456,47 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     onRefreshAll();
     flash(tr('✅ 已儲存 LLM 設定', '✅ LLM settings saved', '✅ LLM設定を保存しました'));
   };
+
+  const fetchLLMModels = async (
+    override?: { provider: string; api_key?: string; base_url?: string },
+    silent = false,
+  ) => {
+    const target = override || {
+      provider: llm.provider,
+      api_key: llm.api_key,
+      base_url: llm.base_url,
+    };
+    setLoadingModels(true);
+    setModelsError('');
+    try {
+      const res = await api.listLLMModels(target);
+      const list = res.models || [];
+      setDynamicModels(list);
+      if (!silent) {
+        flash(
+          tr(
+            `✅ 已從 Provider 載入 ${list.length} 個可用模型`,
+            `✅ Loaded ${list.length} models from provider`,
+            `✅ プロバイダーから ${list.length} 件のモデルを取得しました`,
+          ),
+        );
+      }
+    } catch (err) {
+      setDynamicModels([]);
+      if (!silent) {
+        setModelsError((err as Error).message);
+      }
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'llm' && (llm.api_key || llm.base_url || llm.provider === 'openai_compatible')) {
+      fetchLLMModels(undefined, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
   const testLLMConnection = async () => {
     setLlmTesting(true);
@@ -639,7 +771,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   };
 
   const deleteCSVProfile = async (id: string) => {
-    if (!confirm('確定刪除此 CSV Profile？')) return;
+    if (!confirm(tr('確定刪除此 CSV 範本？', 'Delete this CSV profile?', 'このCSVテンプレートを削除しますか？'))) return;
     await api.deleteCSVProfile(id);
     await loadRulesAndChannels();
   };
@@ -667,13 +799,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         enabled: current?.enabled ?? true,
       });
       setEditingRuleId(null);
-      flash('✅ 已更新規則');
+      flash(tr('✅ 已更新規則', '✅ Rule updated', '✅ ルールを更新しました'));
     } else {
       await api.createRule({
         ...payload,
         enabled: true,
       });
-      flash('✅ 已新增規則');
+      flash(tr('✅ 已新增規則', '✅ Rule added', '✅ ルールを追加しました'));
     }
     setNewRule(emptyRuleForm());
     await loadRulesAndChannels();
@@ -705,7 +837,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       const res = await api.testRules(ruleTestInput);
       setRuleTestResult(res);
     } catch (err) {
-      flash(`❌ 測試失敗: ${(err as Error).message}`);
+      flash(`${tr('❌ 測試失敗：', '❌ Test failed: ', '❌ テスト失敗: ')}${(err as Error).message}`);
     } finally {
       setRuleTesting(false);
     }
@@ -880,6 +1012,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       params: Object.keys(params).length > 0 ? params : undefined,
       ignore_rule_skips: form.ignore_rule_skips,
       interactive_bot: form.type === 'telegram' ? form.interactive_bot : false,
+      min_amount: form.min_amount ? Math.max(0, Number(form.min_amount) || 0) : undefined,
+      quiet_hours_start: form.quiet_hours_start.trim() || undefined,
+      quiet_hours_end: form.quiet_hours_end.trim() || undefined,
+      message_template: form.message_template.trim() || undefined,
     };
   };
 
@@ -917,18 +1053,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           enabled: current?.enabled ?? true,
         });
         setEditingChannelId(null);
-        flash('✅ 已更新通知目標');
+        flash(tr('✅ 已更新通知目標', '✅ Notification target updated', '✅ 通知ターゲットを更新しました'));
       } else {
         await api.createChannel({
           ...payload,
           enabled: true,
         });
-        flash('✅ 已新增通知目標');
+        flash(tr('✅ 已新增通知目標', '✅ Notification target added', '✅ 通知ターゲットを追加しました'));
       }
       setNewChannel(emptyChannelForm(targetTypes[0]?.type || 'telegram'));
       await loadRulesAndChannels();
     } catch (err) {
-      flash(`❌ 儲存失敗：${err instanceof Error ? err.message : 'unknown'}`);
+      flash(`${tr('❌ 儲存失敗：', '❌ Save failed: ', '❌ 保存失敗: ')}${err instanceof Error ? err.message : 'unknown'}`);
     }
   };
 
@@ -940,6 +1076,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       fields: configToFields(ch.config),
       ignore_rule_skips: !!ch.config?.ignore_rule_skips,
       interactive_bot: ch.config?.interactive_bot ?? ch.type === 'telegram',
+      min_amount: ch.config?.min_amount ? String(ch.config.min_amount) : '',
+      quiet_hours_start: ch.config?.quiet_hours_start || '',
+      quiet_hours_end: ch.config?.quiet_hours_end || '',
+      message_template: ch.config?.message_template || '',
       events: ch.events?.length ? ch.events : ['expense.recorded'],
     });
   };
@@ -957,9 +1097,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const testChannel = async (id: string) => {
     try {
       await api.testChannel(id);
-      flash('✅ 測試通知已發送！');
+      flash(tr('✅ 測試通知已發送！', '✅ Test notification sent!', '✅ テスト通知を送信しました！'));
     } catch (err) {
-      flash(`❌ 發送失敗：${err instanceof Error ? err.message : 'unknown'}`);
+      flash(`${tr('❌ 發送失敗：', '❌ Send failed: ', '❌ 送信失敗: ')}${err instanceof Error ? err.message : 'unknown'}`);
     }
   };
 
@@ -987,9 +1127,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       await api.importConfig(JSON.parse(text));
       onRefreshAll();
       await loadRulesAndChannels();
-      flash('✅ 已匯入設定及規則');
+      flash(tr('✅ 已匯入設定及規則', '✅ Settings and rules imported', '✅ 設定とルールをインポートしました'));
     } catch (err) {
-      flash(`❌ 匯入失敗：${err instanceof Error ? err.message : 'invalid json'}`);
+      flash(`${tr('❌ 匯入失敗：', '❌ Import failed: ', '❌ インポート失敗: ')}${err instanceof Error ? err.message : 'invalid json'}`);
     }
   };
 
@@ -1052,7 +1192,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       {/* Floating Toast */}
       {msg && (
-        <div className="fixed bottom-20 md:bottom-6 right-4 z-50 max-w-sm px-4 py-2.5 rounded-xl bg-slate-900/95 backdrop-blur-md text-emerald-300 border border-emerald-500/40 shadow-xl shadow-black/40 text-xs font-medium">
+        <div
+          className={`fixed bottom-20 md:bottom-6 right-4 z-50 max-w-sm px-4 py-2.5 rounded-xl bg-slate-900/95 backdrop-blur-md shadow-xl shadow-black/40 text-xs font-medium border ${
+            msg.startsWith('❌')
+              ? 'text-red-300 border-red-500/40'
+              : 'text-emerald-300 border-emerald-500/40'
+          }`}
+        >
           {msg}
         </div>
       )}
@@ -1253,6 +1399,59 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  {tr('月結日起始日 (1–28)', 'Billing Cycle Start Day (1–28)', '締め日・集計開始日 (1–28)')}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={28}
+                  value={billingStartDay}
+                  onChange={(e) => setBillingStartDay(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  {tr('全月總預算 (0 = 不限)', 'Monthly Total Budget (0 = None)', '月間総予算 (0 = 上限なし)')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={monthlyBudget}
+                  onChange={(e) => setMonthlyBudget(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  {tr('預算警戒線 (%)', 'Budget Alert Threshold (%)', '予算アラート閾値 (%)')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={budgetAlertThreshold}
+                  onChange={(e) => setBudgetAlertThreshold(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                {tr('常用標籤清單（逗號分隔，記帳時可一鍵點選）', 'Common Tags (comma-separated, 1-click in Quick Add)', 'よく使うタグ（カンマ区切り・ワンクリック選択）')}
+              </label>
+              <input
+                type="text"
+                placeholder="fixed, travel, work, split"
+                value={commonTagsInput}
+                onChange={(e) => setCommonTagsInput(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              />
+            </div>
             <button
               type="submit"
               className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 transition"
@@ -1304,7 +1503,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </button>
             </form>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {categories.map((c) => (
+              {categories.map((c, idx) => (
                 <div
                   key={c.id}
                   className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 space-y-2"
@@ -1323,12 +1522,32 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
+                        disabled={idx === 0}
+                        aria-label="Move category up"
+                        onClick={() => moveCategory(idx, -1)}
+                        className="p-1 text-slate-500 hover:text-slate-200 disabled:opacity-30"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === categories.length - 1}
+                        aria-label="Move category down"
+                        onClick={() => moveCategory(idx, 1)}
+                        className="p-1 text-slate-500 hover:text-slate-200 disabled:opacity-30"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => startEditCategoryBudget(c)}
                         className="px-2 py-0.5 rounded text-[11px] bg-slate-800 text-slate-300 hover:text-white"
                       >
                         {tr('預算', 'Budget', '予算')}
                       </button>
                       <button
+                        type="button"
+                        aria-label="Delete category"
                         onClick={() => removeCategory(c.id)}
                         className="p-1 text-slate-500 hover:text-red-400"
                       >
@@ -1444,7 +1663,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
-                placeholder={tr('名稱 (e.g. 租屋 / Netflix / 每月出糧)', 'Name (e.g. Rent / Netflix / Salary)', '名称 (例: 家賃 / Netflix / 給与)')}
+                placeholder={tr('名稱 (e.g. 租屋 / 訂閱服務 / 每月出糧)', 'Name (e.g. Rent / Subscription / Salary)', '名称 (例: 家賃 / サブスク / 給与)')}
                 value={newRec.name}
                 onChange={(e) => setNewRec({ ...newRec, name: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1667,7 +1886,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
-                placeholder={tr('匹配 Pattern (e.g. coupon|promo|優惠 或 Starbucks)', 'Match pattern (e.g. coupon|promo or Starbucks)', 'パターン (例: coupon|promo や Starbucks)')}
+                placeholder={tr('匹配 Pattern (e.g. coupon|promo|優惠 或 Coffee Shop)', 'Match pattern (e.g. coupon|promo or Coffee Shop)', 'パターン (例: coupon|promo や Coffee Shop)')}
                 value={newRule.pattern}
                 onChange={(e) => setNewRule({ ...newRule, pattern: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1761,7 +1980,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
             <input
               type="text"
-              placeholder={tr('輸入測試原文 / 通知內容 (e.g. Paid 85.00 at Starbucks)', 'Sample notification text (e.g. Paid 85.00 at Starbucks)', 'テスト通知本文を入力')}
+              placeholder={tr('輸入測試原文 / 通知內容 (e.g. Paid 85.00 at Coffee Shop)', 'Sample notification text (e.g. Paid 85.00 at Coffee Shop)', 'テスト通知本文を入力')}
               value={ruleTestInput.text}
               onChange={(e) => setRuleTestInput({ ...ruleTestInput, text: e.target.value })}
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -1859,6 +2078,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 onChange={(e) => {
                   const nextId = e.target.value;
                   const meta = llmProviders.find((p) => p.id === nextId);
+                  setDynamicModels([]);
+                  setModelsError('');
                   setLLM({
                     ...llm,
                     provider: nextId,
@@ -1884,15 +2105,28 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">{tr('Model 模型', 'Model', 'モデル')}</label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-xs text-slate-400">{tr('Model 模型', 'Model', 'モデル')}</label>
+                <button
+                  type="button"
+                  disabled={loadingModels}
+                  onClick={() => fetchLLMModels(undefined, false)}
+                  className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
+                  {loadingModels
+                    ? tr('載入中...', 'Loading...', '取得中...')
+                    : tr('從 Provider 載入清單', 'Fetch Models', 'モデル一覧を取得')}
+                </button>
+              </div>
               {(() => {
                 const activeProvider = llmProviders.find((p) => p.id === llm.provider);
-                const presetModels = activeProvider?.models || [];
-                const isCustomModel = presetModels.length > 0 && !presetModels.includes(llm.model);
+                const availableModels = dynamicModels.length > 0 ? dynamicModels : activeProvider?.models || [];
+                const isCustomModel = availableModels.length > 0 && !availableModels.includes(llm.model);
                 const selectVal = isCustomModel ? '__custom__' : llm.model;
                 return (
                   <div className="space-y-2">
-                    {presetModels.length > 0 && (
+                    {availableModels.length > 0 && (
                       <select
                         value={selectVal}
                         onChange={(e) => {
@@ -1904,7 +2138,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         }}
                         className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
                       >
-                        {presetModels.map((m) => (
+                        {availableModels.map((m) => (
                           <option key={m} value={m}>
                             {m}
                           </option>
@@ -1912,14 +2146,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         <option value="__custom__">{tr('✏️ 自訂模型名稱 (Custom)...', '✏️ Custom model name...', '✏️ カスタムモデル名...')}</option>
                       </select>
                     )}
-                    {(presetModels.length === 0 || isCustomModel) && (
+                    {(availableModels.length === 0 || isCustomModel) && (
                       <input
                         type="text"
                         value={llm.model}
                         onChange={(e) => setLLM({ ...llm, model: e.target.value })}
-                        placeholder={tr('輸入自訂 Model 名稱 (e.g. llama3.2)', 'Enter custom model name (e.g. llama3.2)', 'カスタムモデル名を入力')}
+                        placeholder={tr(
+                          '輸入模型名稱，或填妥 API Key 後按右上角動態載入',
+                          'Enter model name or click Fetch Models above',
+                          'モデル名を入力、または上から一覧を取得',
+                        )}
                         className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
                       />
+                    )}
+                    {modelsError && (
+                      <div className="text-[11px] text-amber-300 break-all">{modelsError}</div>
                     )}
                   </div>
                 );
@@ -2024,9 +2265,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     : tr(`❌ LLM 連線或解析失敗（耗時 ${llmTestResult.latency_ms} ms）`, `❌ LLM connection or parse failed (${llmTestResult.latency_ms} ms)`, `❌ LLM 接続または解析に失敗 (${llmTestResult.latency_ms} ms)`)}
                 </div>
                 {llmTestResult.error && <div className="break-all">{llmTestResult.error}</div>}
-                {llmTestResult.extracted !== undefined && (
+                {llmTestResult.result !== undefined && (
                   <pre className="mt-1 p-2 rounded bg-slate-950/80 text-[11px] overflow-x-auto text-slate-200">
-                    {JSON.stringify(llmTestResult.extracted, null, 2)}
+                    {JSON.stringify(llmTestResult.result, null, 2)}
                   </pre>
                 )}
               </div>
@@ -2395,7 +2636,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </label>
                     <input
                       type="text"
-                      placeholder="alerts@bank.com, stripe"
+                      placeholder="alerts@bank.com, card-alerts"
                       value={accForm.senderWhitelist}
                       onChange={(e) => setAccForm({ ...accForm, senderWhitelist: e.target.value })}
                       className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
@@ -2620,7 +2861,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </label>
                 <input
                   type="text"
-                  placeholder="alerts@bank.com, card-notify, stripe, amazon"
+                  placeholder="alerts@bank.com, card-notify, billing@merchant.com"
                   value={senderWhitelistText}
                   onChange={(e) => setSenderWhitelistText(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -2712,7 +2953,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
-                placeholder={tr('格式名稱 (e.g. Visa / Bank CSV)', 'Template name (e.g. Visa / Bank CSV)', 'テンプレート名 (例: Visa CSV)')}
+                placeholder={tr('格式名稱 (e.g. 銀行 / 信用卡 CSV)', 'Template name (e.g. Bank / Card CSV)', 'テンプレート名 (例: 銀行・カード CSV)')}
                 value={newCSV.name || ''}
                 onChange={(e) => setNewCSV({ ...newCSV, name: e.target.value })}
                 className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
@@ -3079,10 +3320,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <code className="text-emerald-300">{'{{total_amount}}'}</code>,{' '}
                   <code className="text-emerald-300">{'{{currency}}'}</code>,{' '}
                   <code className="text-emerald-300">{'{{transaction_count}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{budget_line}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{pace_line}}'}</code>,{' '}
                   <code className="text-emerald-300">{'{{income_line}}'}</code>,{' '}
                   <code className="text-emerald-300">{'{{refund_line}}'}</code>,{' '}
                   <code className="text-emerald-300">{'{{delta_line}}'}</code>,{' '}
                   <code className="text-emerald-300">{'{{top_categories_block}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{top_transactions_block}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{payment_methods_block}}'}</code>,{' '}
+                  <code className="text-emerald-300">{'{{top_tags_block}}'}</code>,{' '}
                   <code className="text-emerald-300">{'{{top_merchants_block}}'}</code>,{' '}
                   <code className="text-emerald-300">{'{{ai_summary_block}}'}</code>
                 </p>
@@ -3111,6 +3357,174 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               {tr('儲存所有報告排程設定', 'Save Report Schedules', 'レポート設定を保存')}
             </button>
           </form>
+
+          {/* Custom & Filtered Report Generator */}
+          <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <h3 className="text-sm font-semibold text-white">
+              {tr('即時篩選 / 自訂區間報告產生器', 'Custom & Filtered Report Generator', 'カスタム・条件指定レポート生成')}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">{tr('期間', 'Period', '期間')}</label>
+                <select
+                  value={reportFilterPeriod}
+                  onChange={(e) => setReportFilterPeriod(e.target.value as 'daily' | 'weekly' | 'monthly' | 'custom')}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                >
+                  <option value="daily">{tr('日報 (今日)', 'Daily (Today)', '日報 (今日)')}</option>
+                  <option value="weekly">{tr('週報 (近 7 日)', 'Weekly (7 days)', '週報 (7日間)')}</option>
+                  <option value="monthly">{tr('月報 (本週期)', 'Monthly (Cycle)', '月報 (今期)')}</option>
+                  <option value="custom">{tr('自訂日期區間', 'Custom Date Range', 'カスタム期間')}</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">{tr('篩選標籤 (Tag)', 'Filter by Tag', 'タグ絞込')}</label>
+                <input
+                  type="text"
+                  placeholder="e.g. travel"
+                  value={reportTag}
+                  onChange={(e) => setReportTag(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">{tr('篩選付款方式', 'Payment Method', '支払方法')}</label>
+                <select
+                  value={reportPM}
+                  onChange={(e) => setReportPM(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                >
+                  <option value="">{tr('全部付款方式', 'All Payment Methods', 'すべての支払方法')}</option>
+                  {(settings.general.payment_methods || []).map((pm) => (
+                    <option key={pm} value={pm}>
+                      {pm}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-end">
+                <label className="flex items-center gap-2 text-xs text-slate-300 pb-2">
+                  <input
+                    type="checkbox"
+                    checked={reportFilterUseAI}
+                    onChange={(e) => setReportFilterUseAI(e.target.checked)}
+                  />
+                  {tr('附 AI 點評', 'Include AI Summary', 'AIコメント付')}
+                </label>
+              </div>
+            </div>
+
+            {reportFilterPeriod === 'custom' && (
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">{tr('開始日期', 'From Date', '開始日')}</label>
+                  <input
+                    type="date"
+                    value={reportFromDate}
+                    onChange={(e) => setReportFromDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">{tr('結束日期', 'To Date', '終了日')}</label>
+                  <input
+                    type="date"
+                    value={reportToDate}
+                    onChange={(e) => setReportToDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                  />
+                </div>
+              </div>
+            )}
+
+            {categories.length > 0 && (
+              <div>
+                <div className="text-[11px] text-slate-400 mb-1.5">
+                  {tr('排除分類（點擊切換，例如排除固定租金）：', 'Exclude Categories (click to toggle):', '除外カテゴリ（クリックで切替）:')}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {categories.map((c) => {
+                    const excluded = reportExcludeCats.includes(c.id);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() =>
+                          setReportExcludeCats((prev) =>
+                            excluded ? prev.filter((id) => id !== c.id) : [...prev, c.id],
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-full text-xs border transition ${
+                          excluded
+                            ? 'bg-red-500/15 border-red-500/40 text-red-300 line-through'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        {c.icon} {c.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                disabled={reportBusy}
+                onClick={async () => {
+                  setReportBusy(true);
+                  try {
+                    const filters = {
+                      from_date: reportFilterPeriod === 'custom' ? reportFromDate : undefined,
+                      to_date: reportFilterPeriod === 'custom' ? reportToDate : undefined,
+                      tag: reportTag.trim() || undefined,
+                      payment_method: reportPM || undefined,
+                      exclude_categories: reportExcludeCats.length > 0 ? reportExcludeCats : undefined,
+                    };
+                    const data = await api.previewReport(reportFilterPeriod, reportFilterUseAI, filters);
+                    setReportPreview(data);
+                  } catch (err) {
+                    flash(`${tr('❌ 生成失敗：', '❌ Preview failed: ', '❌ 生成失敗: ')}${(err as Error).message}`);
+                  } finally {
+                    setReportBusy(false);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {tr('生成預覽報告', 'Generate Preview', 'プレビュー生成')}
+              </button>
+              <button
+                type="button"
+                disabled={reportBusy}
+                onClick={async () => {
+                  setReportBusy(true);
+                  try {
+                    const filters = {
+                      from_date: reportFilterPeriod === 'custom' ? reportFromDate : undefined,
+                      to_date: reportFilterPeriod === 'custom' ? reportToDate : undefined,
+                      tag: reportTag.trim() || undefined,
+                      payment_method: reportPM || undefined,
+                      exclude_categories: reportExcludeCats.length > 0 ? reportExcludeCats : undefined,
+                    };
+                    const defaultCh = reportCfg.monthly.channel_ids?.length
+                      ? reportCfg.monthly.channel_ids
+                      : channels.filter((c) => c.enabled).map((c) => c.id);
+                    const data = await api.sendReportNow(reportFilterPeriod, defaultCh, reportFilterUseAI, filters);
+                    setReportPreview(data);
+                    flash(tr('✅ 自訂報告已發送！', '✅ Custom report sent!', '✅ カスタムレポートを送信しました！'));
+                  } catch (err) {
+                    flash(`${tr('❌ 發送失敗：', '❌ Send failed: ', '❌ 送信失敗: ')}${(err as Error).message}`);
+                  } finally {
+                    setReportBusy(false);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-sky-500/20 text-sky-300 border border-sky-500/30 hover:bg-sky-500/30 text-xs font-medium disabled:opacity-50"
+              >
+                {tr('發送到通知目標', 'Send to Targets', 'ターゲットへ送信')}
+              </button>
+            </div>
+          </div>
 
           {reportPreview && (
             <div className="p-4 rounded-2xl bg-slate-900 border border-emerald-500/30 space-y-2">
@@ -3293,6 +3707,62 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
             )}
 
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  {tr('最低通知金額 (0 = 全部)', 'Min Amount (0 = All)', '最小通知金額 (0 = 全て)')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  placeholder="0"
+                  value={newChannel.min_amount}
+                  onChange={(e) => setNewChannel({ ...newChannel, min_amount: e.target.value })}
+                  className="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  {tr('靜音開始 (HH:MM)', 'Quiet Hours Start', 'おやすみ開始 (HH:MM)')}
+                </label>
+                <input
+                  type="time"
+                  value={newChannel.quiet_hours_start}
+                  onChange={(e) => setNewChannel({ ...newChannel, quiet_hours_start: e.target.value })}
+                  className="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  {tr('靜音結束 (HH:MM)', 'Quiet Hours End', 'おやすみ終了 (HH:MM)')}
+                </label>
+                <input
+                  type="time"
+                  value={newChannel.quiet_hours_end}
+                  onChange={(e) => setNewChannel({ ...newChannel, quiet_hours_end: e.target.value })}
+                  className="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {tr(
+                  '自訂即時通知範本（選填，留空用預設；可用 {{merchant}} {{amount}} {{currency}} {{category}} {{payment_method}} {{tx_type}}）',
+                  'Custom Notification Template (optional; supports {{merchant}} {{amount}} {{currency}} {{category}} {{payment_method}} {{tx_type}})',
+                  '通知テンプレート（任意・空欄はデフォルト；{{merchant}} {{amount}} {{currency}} {{category}} 等が使用可）',
+                )}
+              </label>
+              <textarea
+                rows={2}
+                placeholder="{{category_icon}} {{merchant}} · {{amount}} {{currency}} ({{payment_method}})"
+                value={newChannel.message_template}
+                onChange={(e) => setNewChannel({ ...newChannel, message_template: e.target.value })}
+                className="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-200"
+              />
+            </div>
+
             <div className="flex items-center gap-2">
               <button
                 type="submit"
@@ -3397,9 +3867,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="flex gap-2">
               <input
                 readOnly
+                type={showAPIKey ? 'text' : 'password'}
                 value={settings.security.api_key}
                 className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-amber-300"
               />
+              <button
+                type="button"
+                aria-label={showAPIKey ? 'Hide API Key' : 'Show API Key'}
+                onClick={() => setShowAPIKey((v) => !v)}
+                className="px-3 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs flex items-center gap-1"
+              >
+                {showAPIKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
               <button
                 onClick={() => {
                   navigator.clipboard.writeText(settings.security.api_key);

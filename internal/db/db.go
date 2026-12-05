@@ -7,15 +7,18 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/kevindiu/moneyeasy/internal/domain"
-	"github.com/kevindiu/moneyeasy/internal/llm"
 	_ "modernc.org/sqlite"
 )
+
+// ErrNotFound is returned when a requested entity does not exist in SQLite.
+var ErrNotFound = errors.New("not found")
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
@@ -184,22 +187,10 @@ func (s *Store) seedDefaults(ctx context.Context) error {
 				Name:      "推廣 / 廣告與驗證碼黑名單",
 				Scope:     "push",
 				RuleType:  "keyword_blacklist",
-				Pattern:   "promo|coupon|discount|campaign|unsubscribe|otp|verification code|優惠|抽獎|廣告|驗證碼|キャンペーン|クーポン|抽選|お得|ポイント付与|還元祭",
+				Pattern:   "promo|coupon|discount|campaign|unsubscribe|otp|verification code|優惠|抽獎|廣告|驗證碼|キャンペーン|クーポン|抽選",
 				MatchType: "regex",
 				Action:    domain.RuleAction{Reason: "Promo/OTP keyword blacklist"},
 				Priority:  10,
-				Enabled:   true,
-				CreatedAt: time.Now().UTC(),
-			},
-			{
-				ID:        "rule_konbini_cat",
-				Name:      "便利店自動分類",
-				Scope:     "all",
-				RuleType:  "categorize",
-				Pattern:   "7-Eleven|7-11|Circle K|OK便利店|Lawson|FamilyMart|セブン-イレブン|セブンイレブン|ローソン|ファミリーマート|ミニストップ",
-				MatchType: "regex",
-				Action:    domain.RuleAction{CategoryID: "cat_konbini"},
-				Priority:  20,
 				Enabled:   true,
 				CreatedAt: time.Now().UTC(),
 			},
@@ -212,24 +203,24 @@ func (s *Store) seedDefaults(ctx context.Context) error {
 	}
 
 	if err := s.seedSettingIfMissing(ctx, "general", domain.GeneralSettings{
-		DefaultCurrency: "USD",
-		Timezone:        "UTC",
-		PaymentMethods:  []string{"Credit Card", "Debit Card", "Apple Pay", "Google Pay", "Bank Transfer", "Cash"},
+		DefaultCurrency:      "USD",
+		Timezone:             "UTC",
+		PaymentMethods:       []string{"Credit Card", "Debit Card", "Apple Pay", "Google Pay", "Bank Transfer", "Cash"},
+		BillingCycleStartDay: 1,
+		MonthlyBudget:        0,
+		BudgetAlertThreshold: 80,
+		CommonTags:           []string{"fixed", "travel", "work", "split"},
 	}); err != nil {
 		return err
 	}
 
 	if err := s.seedSettingIfMissing(ctx, "llm", domain.LLMSettings{
-		Provider:                  "gemini",
-		Model:                     "gemini-2.5-flash",
-		APIKey:                    "",
-		BaseURL:                   "",
-		ConfidenceThreshold:       0.7,
-		CustomInstructions:        "OTPs, login alerts, promotional messages, and internal self-transfers are not expenses (is_expense=false). Record actual spending as tx_type=expense, refunds as tx_type=refund, and income/salary as tx_type=income.",
-		ExtractionSystemPrompt:    llm.DefaultExtractionSystemPrompt,
-		ReportSystemPrompt:        llm.DefaultReportSystemPrompt,
-		CSVCategorizeSystemPrompt: llm.DefaultCSVCategorizeSystemPrompt,
-		CSVDetectSystemPrompt:     llm.DefaultCSVDetectSystemPrompt,
+		Provider:            "gemini",
+		Model:               "gemini-2.5-flash",
+		APIKey:              "",
+		BaseURL:             "",
+		ConfidenceThreshold: 0.7,
+		CustomInstructions:  "OTPs, login alerts, promotional messages, and internal self-transfers are not expenses (is_expense=false). Record actual spending as tx_type=expense, refunds as tx_type=refund, and income/salary as tx_type=income.",
 	}); err != nil {
 		return err
 	}

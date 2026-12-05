@@ -7,14 +7,75 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
 
 type AnthropicProvider struct {
-	APIKey  string
-	Model   string
-	BaseURL string
+	APIKey     string
+	Model      string
+	BaseURL    string
+	HTTPClient *http.Client
+}
+
+func (a *AnthropicProvider) httpClient() *http.Client {
+	if a.HTTPClient != nil {
+		return a.HTTPClient
+	}
+	return &http.Client{Timeout: 30 * time.Second}
+}
+
+func (a *AnthropicProvider) ListModels(ctx context.Context) ([]string, error) {
+	base := strings.TrimRight(a.BaseURL, "/")
+	if base == "" {
+		base = "https://api.anthropic.com/v1"
+	}
+	endpoint := base + "/models?limit=100"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("x-api-key", a.APIKey)
+	httpReq.Header.Set("anthropic-version", "2023-06-01")
+
+	resp, err := a.httpClient().Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("anthropic list models: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("anthropic list models status %d: %s", resp.StatusCode, string(respBytes))
+	}
+
+	var parsed struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return nil, fmt.Errorf("decode anthropic models: %w", err)
+	}
+
+	seen := make(map[string]struct{}, len(parsed.Data))
+	out := make([]string, 0, len(parsed.Data))
+	for _, m := range parsed.Data {
+		id := strings.TrimSpace(m.ID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func (a *AnthropicProvider) Name() string {
@@ -63,14 +124,13 @@ func (a *AnthropicProvider) generate(ctx context.Context, systemPrompt, userProm
 	httpReq.Header.Set("x-api-key", a.APIKey)
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(httpReq)
+	resp, err := a.httpClient().Do(httpReq)
 	if err != nil {
 		return "", fmt.Errorf("anthropic request: %w", err)
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return "", err
 	}

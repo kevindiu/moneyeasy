@@ -341,7 +341,21 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 		}
 	}
 
-	if dupTx, err := p.store.FindDuplicateTransaction(ctx, res.Amount, currency, occurredAt, pushWindow); err == nil && dupTx != nil {
+	txType := domain.NormalizeTxType(res.TxType)
+	var dupTx *domain.Transaction
+	if candidates, err := p.store.FindTransactionsInWindow(ctx, txType, res.Amount, currency, occurredAt, pushWindow); err == nil && len(candidates) > 0 {
+		for i := range candidates {
+			c := candidates[i]
+			if settings.Dedup.EnableFuzzyMerchant && strings.TrimSpace(res.Merchant) != "" && strings.TrimSpace(c.Merchant) != "" {
+				if !merchantsFuzzyMatch(res.Merchant, c.Merchant) {
+					continue
+				}
+			}
+			dupTx = &c
+			break
+		}
+	}
+	if dupTx != nil {
 		txID := dupTx.ID
 		ev.TransactionID = &txID
 		if !strings.EqualFold(dupTx.Source, in.Source) {
@@ -421,8 +435,61 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 		Transaction: tx,
 		RawEvent:    ev,
 	})
+	p.checkBudgetAlert(ctx, settings.General, tx)
 
 	return &PushResult{Event: ev, Transaction: tx}, nil
+}
+
+// AutoRescueEvent rescues a RawEvent automatically using its stored LLM result or quick-text fallback.
+func (p *Pipeline) AutoRescueEvent(ctx context.Context, eventID string) (*domain.Transaction, error) {
+	ev, err := p.store.GetRawEvent(ctx, eventID)
+	if err != nil {
+		return nil, err
+	}
+	var parsed llm.ExtractResult
+	if ev.LLMResultJSON != "" {
+		_ = json.Unmarshal([]byte(ev.LLMResultJSON), &parsed)
+	}
+	amount := parsed.Amount
+	merchant := parsed.Merchant
+	txType := parsed.TxType
+	currency := parsed.Currency
+	paymentMethod := parsed.PaymentMethod
+	if amount <= 0 {
+		if nl, err := p.ParseNaturalText(ctx, ev.RawPayload); err == nil {
+			amount = nl.Amount
+			if merchant == "" {
+				merchant = nl.Merchant
+			}
+			if txType == "" {
+				txType = nl.TxType
+			}
+			if currency == "" {
+				currency = nl.Currency
+			}
+			if paymentMethod == "" {
+				paymentMethod = nl.PaymentMethod
+			}
+		}
+	}
+	if amount <= 0 {
+		return nil, fmt.Errorf("未能自動抽出金額，請用 Web UI Inbox 手動補記")
+	}
+	cats, _ := p.store.ListCategories(ctx)
+	catID := matchCategoryByName(cats, parsed.CategorySuggestion)
+	res, err := p.ForceRecordEvent(ctx, eventID, ForceRecordInput{
+		TxType:        domain.NormalizeTxType(txType),
+		Amount:        amount,
+		Currency:      currency,
+		Merchant:      merchant,
+		CategoryID:    catID,
+		PaymentMethod: paymentMethod,
+		OccurredAt:    parsed.OccurredAt,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Transaction, nil
 }
 
 // ForceRecordEvent rescues a skipped, duplicate, or needs_review RawEvent into a recorded Transaction.
@@ -711,4 +778,72 @@ func stripHTMLTags(htmlStr string) string {
 // IsNotFound checks for store ErrNotFound.
 func IsNotFound(err error) bool {
 	return errors.Is(err, db.ErrNotFound)
+}
+
+func normalizeMerchantKey(s string) string {
+	r := strings.NewReplacer(" ", "", "\t", "", "-", "", "_", "", ".", "", "'", "", "・", "", "　", "")
+	return strings.ToLower(r.Replace(strings.TrimSpace(s)))
+}
+
+func merchantsFuzzyMatch(a, b string) bool {
+	na := normalizeMerchantKey(a)
+	nb := normalizeMerchantKey(b)
+	if na == "" || nb == "" {
+		return true
+	}
+	return na == nb || strings.Contains(na, nb) || strings.Contains(nb, na)
+}
+
+type budgetAlertState struct {
+	CycleKey        string `json:"cycle_key"`
+	WarnedThreshold bool   `json:"warned_threshold"`
+	WarnedExceeded  bool   `json:"warned_exceeded"`
+}
+
+func (p *Pipeline) checkBudgetAlert(ctx context.Context, general domain.GeneralSettings, tx *domain.Transaction) {
+	if tx == nil || domain.NormalizeTxType(tx.TxType) != domain.TxTypeExpense || general.MonthlyBudget <= 0 {
+		return
+	}
+	summary, err := p.store.GetDashboardForPeriod(ctx, "month", "")
+	if err != nil || summary == nil {
+		return
+	}
+	pct := (summary.TotalAmount / general.MonthlyBudget) * 100
+	var state budgetAlertState
+	_ = p.store.GetSetting(ctx, "budget_alert_state", &state)
+	cycleKey := summary.PeriodStart
+	if cycleKey == "" {
+		cycleKey = summary.Month
+	}
+	if state.CycleKey != cycleKey {
+		state = budgetAlertState{CycleKey: cycleKey}
+	}
+
+	currency := general.DefaultCurrency
+	if currency == "" {
+		currency = "USD"
+	}
+
+	if pct >= 100 && !state.WarnedExceeded {
+		state.WarnedExceeded = true
+		state.WarnedThreshold = true
+		_ = p.store.SaveSetting(ctx, "budget_alert_state", state)
+		p.notify(notify.NotificationEvent{
+			Type:        notify.EventBudgetAlert,
+			Title:       fmt.Sprintf("🚨 本月總預算已超支 (%.0f%%)", pct),
+			Message:     fmt.Sprintf("累計支出：%s %s / 預算：%s %s\n週期：%s", domain.FormatAmount(summary.TotalAmount, currency), currency, domain.FormatAmount(general.MonthlyBudget, currency), currency, summary.Label),
+			Transaction: tx,
+		})
+		return
+	}
+	if general.BudgetAlertThreshold > 0 && pct >= float64(general.BudgetAlertThreshold) && !state.WarnedThreshold {
+		state.WarnedThreshold = true
+		_ = p.store.SaveSetting(ctx, "budget_alert_state", state)
+		p.notify(notify.NotificationEvent{
+			Type:        notify.EventBudgetAlert,
+			Title:       fmt.Sprintf("⚠️ 本月支出已達預算警戒線 (%.0f%%)", pct),
+			Message:     fmt.Sprintf("累計支出：%s %s / 預算：%s %s（警戒線 %d%%）\n週期：%s", domain.FormatAmount(summary.TotalAmount, currency), currency, domain.FormatAmount(general.MonthlyBudget, currency), currency, general.BudgetAlertThreshold, summary.Label),
+			Transaction: tx,
+		})
+	}
 }

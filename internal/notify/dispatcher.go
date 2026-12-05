@@ -20,6 +20,7 @@ const (
 	EventDuplicate       = "event.duplicate"
 	EventReconciled      = "event.reconciled"
 	EventNeedsReview     = "event.needs_review"
+	EventBudgetAlert     = "budget.alert"
 	EventCSVImported     = "csv.imported"
 	EventReportDaily     = "report.daily"
 	EventReportWeekly    = "report.weekly"
@@ -42,6 +43,7 @@ type Dispatcher struct {
 	store           *db.Store
 	client          *http.Client
 	telegramBaseURL string
+	nowFunc         func() time.Time
 
 	mu          sync.RWMutex
 	targets     map[string]Target
@@ -146,6 +148,20 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev NotificationEvent) {
 		log.Printf("notify: list channels error: %v", err)
 		return
 	}
+	var general domain.GeneralSettings
+	_ = d.store.GetSetting(ctx, "general", &general)
+	now := time.Now()
+	if d.nowFunc != nil {
+		now = d.nowFunc()
+	}
+	loc := time.UTC
+	if strings.TrimSpace(general.Timezone) != "" {
+		if l, err := time.LoadLocation(general.Timezone); err == nil {
+			loc = l
+		}
+	}
+	localNow := now.In(loc)
+
 	for _, ch := range channels {
 		if !ch.Enabled {
 			continue
@@ -156,10 +172,95 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev NotificationEvent) {
 		if ev.Type == EventSkipped && ev.RuleSkip && ch.Config.IgnoreRuleSkips {
 			continue
 		}
-		if err := d.sendToChannel(ctx, ch, ev); err != nil {
+		if ch.Config.MinAmount > 0 && ev.Transaction != nil &&
+			(ev.Type == EventExpenseRecorded || ev.Type == EventReconciled || ev.Type == EventDuplicate) &&
+			ev.Transaction.Amount < ch.Config.MinAmount {
+			continue
+		}
+		if ch.Config.QuietHoursStart != "" && ch.Config.QuietHoursEnd != "" &&
+			ev.Type != EventNeedsReview && ev.Type != EventBudgetAlert && !strings.HasPrefix(ev.Type, "report.") {
+			if inQuietHours(localNow, ch.Config.QuietHoursStart, ch.Config.QuietHoursEnd) {
+				continue
+			}
+		}
+
+		outEv := ev
+		if strings.TrimSpace(ch.Config.MessageTemplate) != "" && !strings.HasPrefix(ev.Type, "report.") {
+			rendered := renderNotificationTemplate(ch.Config.MessageTemplate, ev, loc)
+			if idx := strings.IndexByte(rendered, '\n'); idx >= 0 {
+				outEv.Title = strings.TrimSpace(rendered[:idx])
+				outEv.Message = strings.TrimSpace(rendered[idx+1:])
+			} else {
+				outEv.Title = strings.TrimSpace(rendered)
+				outEv.Message = ""
+			}
+		}
+
+		if err := d.sendToChannel(ctx, ch, outEv); err != nil {
 			log.Printf("notify: target %s (%s) failed: %v", ch.Name, ch.Type, err)
 		}
 	}
+}
+
+func parseHHMMMinutes(s string) (int, bool) {
+	parts := strings.Split(strings.TrimSpace(s), ":")
+	if len(parts) != 2 {
+		return 0, false
+	}
+	var h, m int
+	if _, err := fmt.Sscanf(parts[0], "%d", &h); err != nil || h < 0 || h > 23 {
+		return 0, false
+	}
+	if _, err := fmt.Sscanf(parts[1], "%d", &m); err != nil || m < 0 || m > 59 {
+		return 0, false
+	}
+	return h*60 + m, true
+}
+
+func inQuietHours(t time.Time, startStr, endStr string) bool {
+	startMin, ok1 := parseHHMMMinutes(startStr)
+	endMin, ok2 := parseHHMMMinutes(endStr)
+	if !ok1 || !ok2 || startMin == endMin {
+		return false
+	}
+	cur := t.Hour()*60 + t.Minute()
+	if startMin < endMin {
+		return cur >= startMin && cur < endMin
+	}
+	// Overnight range, e.g. 23:00 -> 08:00
+	return cur >= startMin || cur < endMin
+}
+
+func renderNotificationTemplate(tmpl string, ev NotificationEvent, loc *time.Location) string {
+	merchant, amountStr, currency, catName, catIcon, pm, txType, source, occurred := "", "", "", "", "", "", "", "", ""
+	if ev.Transaction != nil {
+		tx := ev.Transaction
+		merchant = tx.Merchant
+		currency = tx.Currency
+		amountStr = domain.FormatAmount(tx.Amount, tx.Currency)
+		catName = tx.CategoryName
+		catIcon = tx.CategoryIcon
+		pm = tx.PaymentMethod
+		txType = domain.NormalizeTxType(tx.TxType)
+		source = tx.Source
+		if !tx.OccurredAt.IsZero() {
+			occurred = tx.OccurredAt.In(loc).Format("2006-01-02 15:04")
+		}
+	}
+	return strings.NewReplacer(
+		"{{event_type}}", ev.Type,
+		"{{title}}", ev.Title,
+		"{{message}}", ev.Message,
+		"{{merchant}}", merchant,
+		"{{amount}}", amountStr,
+		"{{currency}}", currency,
+		"{{category}}", catName,
+		"{{category_icon}}", catIcon,
+		"{{payment_method}}", pm,
+		"{{tx_type}}", txType,
+		"{{source}}", source,
+		"{{occurred_at}}", occurred,
+	).Replace(tmpl)
 }
 
 // DispatchToChannels delivers an event explicitly to the user-selected target IDs (used for daily/weekly/monthly reports).

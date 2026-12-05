@@ -217,7 +217,7 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 			}
 		}
 
-		candidates, err := store.FindTransactionsInWindow(ctx, r.Amount, r.Currency, r.OccurredAt, window)
+		candidates, err := store.FindTransactionsInWindow(ctx, domain.TxTypeExpense, r.Amount, r.Currency, r.OccurredAt, window)
 		if err == nil && len(candidates) > 0 {
 			best := pickBestMatch(candidates, r, loc)
 			pr.MatchedTransaction = &best

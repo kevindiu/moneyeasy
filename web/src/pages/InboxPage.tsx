@@ -85,7 +85,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const [simApp, setSimApp] = useState('BankApp');
   const [simTitle, setSimTitle] = useState('Payment Alert');
   const [simBody, setSimBody] = useState(
-    `You spent 85.00 ${defaultCurrency || 'USD'} at Starbucks using Credit Card.`,
+    `You spent 85.00 ${defaultCurrency || 'USD'} at Coffee Shop using Credit Card.`,
   );
   const [simSending, setSimSending] = useState(false);
   const [simMsg, setSimMsg] = useState('');
@@ -217,7 +217,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       </div>
 
       {notice && (
-        <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-medium">
+        <div
+          className={`fixed bottom-20 md:bottom-6 right-4 z-50 max-w-sm px-4 py-2.5 rounded-xl bg-slate-900/95 backdrop-blur-md shadow-xl shadow-black/40 text-xs font-medium border ${
+            notice.startsWith('❌')
+              ? 'text-red-300 border-red-500/40'
+              : 'text-emerald-300 border-emerald-500/40'
+          }`}
+        >
           {notice}
         </div>
       )}
@@ -239,7 +245,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   setSimType('push');
                   setSimApp('BankApp');
                   setSimTitle('Payment Alert');
-                  setSimBody(`You spent 85.00 ${defaultCurrency || 'USD'} at Starbucks using Credit Card.`);
+                  setSimBody(`You spent 85.00 ${defaultCurrency || 'USD'} at Coffee Shop using Credit Card.`);
                 }}
                 className={`px-2.5 py-1 rounded-lg text-xs ${
                   simType === 'push' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-400'
@@ -253,7 +259,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   setSimType('email');
                   setSimApp('alerts@bank.example.com');
                   setSimTitle('Transaction Receipt');
-                  setSimBody(`Date: 2026-12-01 12:30\nMerchant: Starbucks\nAmount: 85.00 ${defaultCurrency || 'USD'}`);
+                  setSimBody(`Date: 2026-12-01 12:30\nMerchant: Coffee Shop\nAmount: 85.00 ${defaultCurrency || 'USD'}`);
                 }}
                 className={`px-2.5 py-1 rounded-lg text-xs ${
                   simType === 'email' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'text-slate-400'
@@ -314,7 +320,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 type="button"
                 onClick={() => {
                   setSimTitle(simType === 'email' ? 'Transaction Receipt' : 'Payment Alert');
-                  setSimBody(`You spent 85.00 ${defaultCurrency || 'USD'} at Starbucks using Credit Card.`);
+                  setSimBody(`You spent 85.00 ${defaultCurrency || 'USD'} at Coffee Shop using Credit Card.`);
                 }}
                 className="text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"
               >
@@ -448,7 +454,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         }
                       }}
                       placeholder={tr('輸入要自動略過嘅關鍵字...', 'Enter keyword to auto-skip...', '自動スキップするキーワードを入力...')}
-                      className="flex-1 min-w-40 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                      className="flex-1 min-w-40 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
                     />
                     <button
                       type="button"

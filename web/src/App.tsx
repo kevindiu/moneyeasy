@@ -1,31 +1,63 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   Inbox,
   LayoutDashboard,
   ListOrdered,
   Lock,
+  LogOut,
+  Monitor,
+  Moon,
   Plus,
   Settings,
+  Sun,
   Wallet,
 } from 'lucide-react';
 import { api, setSavedPassword } from './api/client';
 import { QuickAddModal, type QuickAddInitialData, txToInitial } from './components/QuickAddModal';
 import { LOCALE_OPTIONS, type Locale, useI18n } from './i18n';
-import { CSVImportPage } from './pages/CSVImportPage';
 import { DashboardPage } from './pages/DashboardPage';
-import { InboxPage } from './pages/InboxPage';
-import { SettingsPage } from './pages/SettingsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
 import type { AllSettings, Category, RawEvent, RawEventStatus, Transaction, TxType } from './types';
 
+const CSVImportPage = lazy(() =>
+  import('./pages/CSVImportPage').then((m) => ({ default: m.CSVImportPage })),
+);
+const InboxPage = lazy(() =>
+  import('./pages/InboxPage').then((m) => ({ default: m.InboxPage })),
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
+
 type Tab = 'dashboard' | 'transactions' | 'inbox' | 'csv' | 'settings';
+type ThemeMode = 'dark' | 'light' | 'system';
+
+const VALID_TABS = new Set<Tab>(['dashboard', 'transactions', 'inbox', 'csv', 'settings']);
+
+function parseHash(): { tab: Tab; settingsSubTab?: string } {
+  const raw = window.location.hash.replace(/^#\/?/, '').trim();
+  if (!raw) return { tab: 'dashboard' };
+  const [head, sub] = raw.split('/');
+  if (VALID_TABS.has(head as Tab)) {
+    return { tab: head as Tab, settingsSubTab: head === 'settings' ? sub : undefined };
+  }
+  return { tab: 'dashboard' };
+}
 
 export function App() {
   const { lang, setLang, t, tr } = useI18n();
-  const [tab, setTab] = useState<Tab>('dashboard');
+  const initialRoute = parseHash();
+  const [tab, setTabState] = useState<Tab>(initialRoute.tab);
+  const [settingsSubTab, setSettingsSubTab] = useState<string | undefined>(initialRoute.settingsSubTab);
   const [refreshKey, setRefreshKey] = useState(0);
 
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem('moneyeasy_theme');
+    return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'dark';
+  });
+
   const [authChecked, setAuthChecked] = useState(false);
+  const [passwordRequired, setPasswordRequired] = useState(false);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -35,6 +67,56 @@ export function App() {
   const [appVersion, setAppVersion] = useState<string>('');
   const [needsReviewCount, setNeedsReviewCount] = useState(0);
   const [inboxInitialStatus, setInboxInitialStatus] = useState<'' | RawEventStatus>('');
+  const [txInitialCategoryId, setTxInitialCategoryId] = useState('');
+  const [txInitialMonth, setTxInitialMonth] = useState('');
+
+  const setTab = useCallback((next: Tab, sub?: string) => {
+    setTabState(next);
+    if (next === 'settings') {
+      if (sub) setSettingsSubTab(sub);
+      const hash = sub ? `#settings/${sub}` : `#settings`;
+      if (window.location.hash !== hash) window.location.hash = hash;
+    } else {
+      const hash = `#${next}`;
+      if (window.location.hash !== hash) window.location.hash = hash;
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHash();
+      setTabState(parsed.tab);
+      if (parsed.settingsSubTab) setSettingsSubTab(parsed.settingsSubTab);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('moneyeasy_theme', theme);
+    const apply = () => {
+      const isLight =
+        theme === 'light' ||
+        (theme === 'system' && window.matchMedia('(prefers-color-scheme: light)').matches);
+      document.documentElement.setAttribute('data-theme', isLight ? 'light' : 'dark');
+    };
+    apply();
+    if (theme === 'system') {
+      const mq = window.matchMedia('(prefers-color-scheme: light)');
+      mq.addEventListener('change', apply);
+      return () => mq.removeEventListener('change', apply);
+    }
+  }, [theme]);
+
+  const cycleTheme = () => {
+    setTheme((cur) => (cur === 'dark' ? 'light' : cur === 'light' ? 'system' : 'dark'));
+  };
+
+  const handleLogout = () => {
+    setSavedPassword('');
+    setPasswordInput('');
+    setNeedsLogin(true);
+  };
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -63,6 +145,7 @@ export function App() {
     api
       .authStatus()
       .then(async (st) => {
+        setPasswordRequired(st.password_required);
         if (st.password_required && !st.authenticated) {
           setNeedsLogin(true);
         } else {
@@ -253,18 +336,40 @@ export function App() {
           >
             <Plus className="w-4 h-4" /> {t('action.quickAdd')}
           </button>
-          <select
-            aria-label="Language"
-            value={lang}
-            onChange={(e) => setLang(e.target.value as Locale)}
-            className="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300"
-          >
-            {LOCALE_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                🌐 {opt.label}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-1.5">
+            <select
+              aria-label="Language"
+              value={lang}
+              onChange={(e) => setLang(e.target.value as Locale)}
+              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300"
+            >
+              {LOCALE_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  🌐 {opt.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={cycleTheme}
+              title={tr(`主題：${theme}`, `Theme: ${theme}`, `テーマ: ${theme}`)}
+              aria-label="Switch theme"
+              className="p-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 hover:text-emerald-400 transition"
+            >
+              {theme === 'light' ? <Sun className="w-3.5 h-3.5" /> : theme === 'system' ? <Monitor className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            {passwordRequired && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                title={tr('鎖定 / 登出', 'Lock / Sign out', 'ロック / ログアウト')}
+                aria-label="Sign out"
+                className="p-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 hover:text-red-400 transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -279,18 +384,38 @@ export function App() {
             </span>
           )}
         </div>
-        <select
-          aria-label="Language"
-          value={lang}
-          onChange={(e) => setLang(e.target.value as Locale)}
-          className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300"
-        >
-          {LOCALE_OPTIONS.map((opt) => (
-            <option key={opt.id} value={opt.id}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={cycleTheme}
+            aria-label="Switch theme"
+            className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-300"
+          >
+            {theme === 'light' ? <Sun className="w-3.5 h-3.5" /> : theme === 'system' ? <Monitor className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
+          <select
+            aria-label="Language"
+            value={lang}
+            onChange={(e) => setLang(e.target.value as Locale)}
+            className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300"
+          >
+            {LOCALE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          {passwordRequired && (
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label="Sign out"
+              className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-red-400"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </header>
 
       {/* Main Content */}
@@ -303,7 +428,11 @@ export function App() {
                 if (nextTab === 'inbox') {
                   setInboxInitialStatus(opts?.inboxStatus ?? '');
                 }
-                setTab(nextTab);
+                if (nextTab === 'transactions') {
+                  setTxInitialCategoryId(opts?.txCategoryId ?? '');
+                  setTxInitialMonth(opts?.txMonth ?? '');
+                }
+                setTab(nextTab, opts?.settingsTab);
               }}
               onOpenQuickAdd={openQuickAdd}
               onEditTx={openEditTx}
@@ -313,37 +442,54 @@ export function App() {
             <TransactionsPage
               refreshKey={refreshKey}
               categories={categories}
+              commonTags={settings?.general.common_tags || []}
               defaultCurrency={settings?.general.default_currency || 'USD'}
+              initialCategoryId={txInitialCategoryId}
+              initialMonth={txInitialMonth}
               onEditTx={openEditTx}
               onOpenCSVImport={() => setTab('csv')}
             />
           )}
-          {tab === 'inbox' && settings && (
-            <InboxPage
-              refreshKey={refreshKey}
-              apiKey={settings.security.api_key}
-              defaultCurrency={settings.general.default_currency}
-              categories={categories}
-              initialStatus={inboxInitialStatus}
-              onRescueEvent={openRescueEvent}
-              onRefresh={refreshAll}
-            />
-          )}
-          {tab === 'csv' && (
-            <CSVImportPage
-              categories={categories}
-              onRefreshAll={refreshAll}
-              onBack={() => setTab('transactions')}
-            />
-          )}
-          {tab === 'settings' && settings && (
-            <SettingsPage
-              settings={settings}
-              categories={categories}
-              appVersion={appVersion}
-              onRefreshAll={refreshAll}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="p-8 text-center text-sm text-slate-400">
+                {tr('載入中...', 'Loading...', '読み込み中...')}
+              </div>
+            }
+          >
+            {tab === 'inbox' && settings && (
+              <InboxPage
+                refreshKey={refreshKey}
+                apiKey={settings.security.api_key}
+                defaultCurrency={settings.general.default_currency}
+                categories={categories}
+                initialStatus={inboxInitialStatus}
+                onRescueEvent={openRescueEvent}
+                onRefresh={refreshAll}
+              />
+            )}
+            {tab === 'csv' && (
+              <CSVImportPage
+                categories={categories}
+                onRefreshAll={refreshAll}
+                onBack={() => setTab('transactions')}
+              />
+            )}
+            {tab === 'settings' && settings && (
+              <SettingsPage
+                settings={settings}
+                categories={categories}
+                appVersion={appVersion}
+                initialTab={settingsSubTab}
+                onTabChange={(sub) => {
+                  setSettingsSubTab(sub);
+                  const hash = `#settings/${sub}`;
+                  if (window.location.hash !== hash) window.location.hash = hash;
+                }}
+                onRefreshAll={refreshAll}
+              />
+            )}
+          </Suspense>
         </div>
       </main>
 
@@ -412,6 +558,7 @@ export function App() {
         initial={modalInitial}
         categories={categories}
         paymentMethods={settings?.general.payment_methods || []}
+        commonTags={settings?.general.common_tags || []}
         defaultCurrency={settings?.general.default_currency || 'USD'}
         onClose={() => setModalOpen(false)}
         onSubmit={handleModalSubmit}

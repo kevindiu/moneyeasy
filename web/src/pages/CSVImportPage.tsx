@@ -154,7 +154,7 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
             </label>
             <textarea
               rows={3}
-              placeholder="Date,Merchant,Amount&#10;2026-12-01,Starbucks,45.00"
+              placeholder="Date,Merchant,Amount&#10;2026-12-01,Coffee Shop,45.00"
               value={csvText}
               onChange={(e) => setCsvText(e.target.value)}
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white"
@@ -345,7 +345,7 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
                         onChange={(e) =>
                           setRowCats({ ...rowCats, [r.row_number]: e.target.value })
                         }
-                        className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200"
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-200"
                       >
                         {categories.map((c) => (
                           <option key={c.id} value={c.id}>

@@ -2,11 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,57 +29,8 @@ func (a *botActionsAdapter) RecordFromText(ctx context.Context, text string) (*d
 }
 
 func (a *botActionsAdapter) RescueEvent(ctx context.Context, eventID string) (*domain.Transaction, error) {
-	ev, err := a.store.GetRawEvent(ctx, eventID)
-	if err != nil {
-		return nil, err
-	}
-	var parsed llm.ExtractResult
-	if ev.LLMResultJSON != "" {
-		_ = json.Unmarshal([]byte(ev.LLMResultJSON), &parsed)
-	}
-	amount := parsed.Amount
-	merchant := parsed.Merchant
-	if amount <= 0 {
-		if nl, err := a.pipeline.ParseNaturalText(ctx, ev.RawPayload); err == nil {
-			amount = nl.Amount
-			if merchant == "" {
-				merchant = nl.Merchant
-			}
-		}
-	}
-	if amount <= 0 {
-		return nil, errNoAmountInEvent
-	}
-	cats, _ := a.store.ListCategories(ctx)
-	catID := ""
-	for _, c := range cats {
-		if parsed.CategorySuggestion != "" && c.Name == parsed.CategorySuggestion {
-			catID = c.ID
-			break
-		}
-	}
-	if catID == "" {
-		catID = "cat_other"
-	}
-	res, err := a.pipeline.ForceRecordEvent(ctx, eventID, ingest.ForceRecordInput{
-		Amount:        amount,
-		Currency:      parsed.Currency,
-		Merchant:      merchant,
-		CategoryID:    catID,
-		PaymentMethod: parsed.PaymentMethod,
-		OccurredAt:    parsed.OccurredAt,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return res.Transaction, nil
+	return a.pipeline.AutoRescueEvent(ctx, eventID)
 }
-
-var errNoAmountInEvent = &botActionErr{"未能自動抽出金額，請用 Web UI Inbox 手動補記"}
-
-type botActionErr struct{ msg string }
-
-func (e *botActionErr) Error() string { return e.msg }
 
 func (a *botActionsAdapter) GenerateReport(ctx context.Context, period string) (string, string, error) {
 	d, err := report.Generate(ctx, a.store, llm.NewProvider, period, true, time.Now())
@@ -113,22 +64,36 @@ func main() {
 
 	appCtx, appCancel := context.WithCancel(context.Background())
 	defer appCancel()
-	go imapPoller.Start(appCtx)
-	go reportScheduler.Start(appCtx)
-	go recurringScheduler.Start(appCtx)
-	go tgBot.Start(appCtx)
+
+	var bgWG sync.WaitGroup
+	runWorker := func(fn func(context.Context)) {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			fn(appCtx)
+		}()
+	}
+	runWorker(imapPoller.Start)
+	runWorker(reportScheduler.Start)
+	runWorker(recurringScheduler.Start)
+	runWorker(tgBot.Start)
 
 	srv := api.NewServer(store, pipeline, dispatcher, appPassword)
 	srv.SetIMAPPoller(imapPoller)
 	srv.SetReportScheduler(reportScheduler)
+	srv.SetRecurringScheduler(recurringScheduler)
 
 	httpServer := &http.Server{
 		Addr:              ":" + port,
 		Handler:           srv.Router(staticDir),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	go func() {
+		if appPassword == "" {
+			log.Printf("WARNING: APP_PASSWORD is not set; UI/Admin APIs are accessible without authentication.")
+		}
 		log.Printf("MoneyEasy listening on :%s (db=%s, static=%s)", port, dbPath, staticDir)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
@@ -142,7 +107,20 @@ func main() {
 	appCancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = httpServer.Shutdown(ctx)
+	if err := httpServer.Shutdown(ctx); err != nil {
+		log.Printf("http shutdown error: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		bgWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		log.Printf("shutdown: background workers did not exit within timeout")
+	}
 	log.Println("MoneyEasy shutdown complete")
 }
 

@@ -15,22 +15,22 @@ func TestQuickParseFallbackAndRecord(t *testing.T) {
 	// Pipeline without LLM API key configured -> uses deterministic fallback parser
 	p := NewPipeline(store, nil)
 
-	res, err := p.ParseNaturalText(ctx, "頭先吉野家 650 PayPay")
+	res, err := p.ParseNaturalText(ctx, "頭先拉麵 650 Credit Card")
 	if err != nil {
 		t.Fatalf("ParseNaturalText error: %v", err)
 	}
 	if res.UsedLLM {
 		t.Fatalf("expected UsedLLM=false when no API key is configured")
 	}
-	if res.Amount != 650 || res.Currency != "USD" || res.PaymentMethod != "PayPay" {
+	if res.Amount != 650 || res.Currency != "USD" || res.PaymentMethod != "Credit Card" {
 		t.Fatalf("unexpected fallback parse result: %+v", res)
 	}
-	if res.Merchant != "吉野家" || res.CategoryID != "cat_food" {
-		t.Fatalf("expected merchant=吉野家 cat_food, got merchant=%q cat=%s", res.Merchant, res.CategoryID)
+	if res.Merchant != "拉麵" || res.CategoryID != "cat_food" {
+		t.Fatalf("expected merchant=拉麵 cat_food, got merchant=%q cat=%s", res.Merchant, res.CategoryID)
 	}
 
 	// Record directly (e.g. from Telegram chat)
-	tx, err := p.RecordNaturalText(ctx, "セブン-イレブン 850円 現金", "telegram")
+	tx, err := p.RecordNaturalText(ctx, "便利店 850円 現金", "telegram")
 	if err != nil {
 		t.Fatalf("RecordNaturalText error: %v", err)
 	}
@@ -42,6 +42,19 @@ func TestQuickParseFallbackAndRecord(t *testing.T) {
 func TestQuickParseWithLLMAndRules(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
+
+	if err := store.CreateRule(ctx, &domain.Rule{
+		Name:      "Convenience Store Rule",
+		Scope:     "all",
+		RuleType:  "categorize",
+		Pattern:   "ローソン|Lawson",
+		MatchType: "regex",
+		Action:    domain.RuleAction{CategoryID: "cat_konbini"},
+		Priority:  20,
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("create categorize rule: %v", err)
+	}
 
 	p := NewPipeline(store, nil)
 	p.SetLLMFactory(func(_ domain.LLMSettings) (llm.Provider, error) {

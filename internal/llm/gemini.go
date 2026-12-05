@@ -7,14 +7,79 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 )
 
 type GeminiProvider struct {
-	APIKey  string
-	Model   string
-	BaseURL string
+	APIKey     string
+	Model      string
+	BaseURL    string
+	HTTPClient *http.Client
+}
+
+func (g *GeminiProvider) httpClient() *http.Client {
+	if g.HTTPClient != nil {
+		return g.HTTPClient
+	}
+	return &http.Client{Timeout: 30 * time.Second}
+}
+
+func (g *GeminiProvider) ListModels(ctx context.Context) ([]string, error) {
+	base := strings.TrimRight(g.BaseURL, "/")
+	if base == "" {
+		base = "https://generativelanguage.googleapis.com/v1beta"
+	}
+	endpoint := base + "/models?pageSize=200"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("x-goog-api-key", g.APIKey)
+
+	resp, err := g.httpClient().Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("gemini list models: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("gemini list models status %d: %s", resp.StatusCode, string(respBytes))
+	}
+
+	var parsed struct {
+		Models []struct {
+			Name                       string   `json:"name"`
+			SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return nil, fmt.Errorf("decode gemini models: %w", err)
+	}
+
+	seen := make(map[string]struct{}, len(parsed.Models))
+	out := make([]string, 0, len(parsed.Models))
+	for _, m := range parsed.Models {
+		if len(m.SupportedGenerationMethods) > 0 && !slices.Contains(m.SupportedGenerationMethods, "generateContent") {
+			continue
+		}
+		id := strings.TrimPrefix(strings.TrimSpace(m.Name), "models/")
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func (g *GeminiProvider) Name() string {
@@ -38,7 +103,7 @@ func (g *GeminiProvider) generate(ctx context.Context, systemPrompt, userPrompt 
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com/v1beta"
 	}
-	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", base, g.Model, g.APIKey)
+	endpoint := fmt.Sprintf("%s/models/%s:generateContent", base, g.Model)
 
 	genCfg := map[string]any{
 		"temperature": 0.2,
@@ -71,15 +136,15 @@ func (g *GeminiProvider) generate(ctx context.Context, systemPrompt, userPrompt 
 		return "", err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("x-goog-api-key", g.APIKey)
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(httpReq)
+	resp, err := g.httpClient().Do(httpReq)
 	if err != nil {
 		return "", fmt.Errorf("gemini request: %w", err)
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return "", err
 	}

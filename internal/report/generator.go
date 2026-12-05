@@ -3,6 +3,7 @@ package report
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -14,11 +15,19 @@ import (
 
 // DefaultReportTemplate is the default editable template for daily/weekly/monthly report messages.
 const DefaultReportTemplate = `💰 總支出：{{total_amount}} {{currency}} ({{transaction_count}} 筆)
+{{budget_line}}
+{{pace_line}}
 {{income_line}}
 {{refund_line}}
 {{delta_line}}
 
 {{top_categories_block}}
+
+{{top_transactions_block}}
+
+{{payment_methods_block}}
+
+{{top_tags_block}}
 
 {{top_merchants_block}}
 
@@ -28,6 +37,30 @@ type MerchantSpend struct {
 	Merchant    string  `json:"merchant"`
 	TotalAmount float64 `json:"total_amount"`
 	Count       int     `json:"count"`
+}
+
+type PaymentMethodSpend struct {
+	PaymentMethod string  `json:"payment_method"`
+	TotalAmount   float64 `json:"total_amount"`
+	Count         int     `json:"count"`
+}
+
+type TagSpend struct {
+	Tag         string  `json:"tag"`
+	TotalAmount float64 `json:"total_amount"`
+	Count       int     `json:"count"`
+}
+
+// GenerateOptions configures period, custom date range, and optional filters for a report.
+type GenerateOptions struct {
+	Period            string   // daily, weekly, monthly, custom
+	FromDate          string   // YYYY-MM-DD (optional custom range start)
+	ToDate            string   // YYYY-MM-DD (optional custom range end, inclusive)
+	Tag               string   // optional tag filter
+	PaymentMethod     string   // optional payment method filter
+	ExcludeCategories []string // optional excluded category IDs
+	UseAI             bool
+	Now               time.Time
 }
 
 type ReportData struct {
@@ -42,8 +75,14 @@ type ReportData struct {
 	PrevTotalAmount  float64                `json:"prev_total_amount"`
 	DeltaPercent     float64                `json:"delta_percent"`
 	TransactionCount int                    `json:"transaction_count"`
+	DailyAverage     float64                `json:"daily_average"`
+	ProjectedSpend   float64                `json:"projected_spend,omitempty"`
+	MonthlyBudget    float64                `json:"monthly_budget,omitempty"`
 	TopCategories    []domain.CategorySpend `json:"top_categories"`
 	TopMerchants     []MerchantSpend        `json:"top_merchants"`
+	TopTransactions  []domain.Transaction   `json:"top_transactions,omitempty"`
+	PaymentMethods   []PaymentMethodSpend   `json:"payment_methods,omitempty"`
+	TopTags          []TagSpend             `json:"top_tags,omitempty"`
 	AISummary        string                 `json:"ai_summary,omitempty"`
 	Title            string                 `json:"title"`
 	Message          string                 `json:"message"`
@@ -53,6 +92,15 @@ type LLMFactory func(cfg domain.LLMSettings) (llm.Provider, error)
 
 // Generate computes spending statistics and optional AI commentary for daily, weekly, or monthly periods.
 func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, period string, useAI bool, now time.Time) (*ReportData, error) {
+	return GenerateWithOptions(ctx, store, llmFactory, GenerateOptions{
+		Period: period,
+		UseAI:  useAI,
+		Now:    now,
+	})
+}
+
+// GenerateWithOptions computes spending statistics with custom date range and filter support.
+func GenerateWithOptions(ctx context.Context, store *db.Store, llmFactory LLMFactory, opts GenerateOptions) (*ReportData, error) {
 	settings, err := store.GetAllSettings(ctx)
 	if err != nil {
 		return nil, err
@@ -72,6 +120,7 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 			loc = l
 		}
 	}
+	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -81,17 +130,50 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 	if currency == "" {
 		currency = "USD"
 	}
+	billingStartDay := settings.General.BillingCycleStartDay
+	if billingStartDay < 1 || billingStartDay > 28 {
+		billingStartDay = 1
+	}
 
-	start, end, prevStart, prevEnd, label, titlePrefix := periodBounds(period, localNow)
+	period := strings.ToLower(strings.TrimSpace(opts.Period))
+	if period == "" {
+		period = "daily"
+	}
 
-	txs, err := store.ListTransactionsInRange(ctx, start, end)
+	var start, end, prevStart, prevEnd time.Time
+	var label, titlePrefix string
+	var totalCycleDays int
+
+	if strings.TrimSpace(opts.FromDate) != "" && strings.TrimSpace(opts.ToDate) != "" {
+		fromT, err1 := time.ParseInLocation("2006-01-02", strings.TrimSpace(opts.FromDate), loc)
+		toT, err2 := time.ParseInLocation("2006-01-02", strings.TrimSpace(opts.ToDate), loc)
+		if err1 != nil || err2 != nil || toT.Before(fromT) {
+			return nil, fmt.Errorf("invalid custom date range: %s ~ %s", opts.FromDate, opts.ToDate)
+		}
+		period = "custom"
+		start = fromT
+		end = toT.AddDate(0, 0, 1)
+		dur := end.Sub(start)
+		prevStart = start.Add(-dur)
+		prevEnd = start
+		label = fmt.Sprintf("%s ~ %s", fromT.Format("2006-01-02"), toT.Format("2006-01-02"))
+		titlePrefix = "📊 MoneyEasy 自訂報告"
+		totalCycleDays = int(math.Round(dur.Hours() / 24))
+	} else {
+		start, end, prevStart, prevEnd, label, titlePrefix, totalCycleDays = periodBounds(period, localNow, billingStartDay)
+	}
+
+	rawTxs, err := store.ListTransactionsInRange(ctx, start, end)
 	if err != nil {
 		return nil, err
 	}
-	prevTxs, err := store.ListTransactionsInRange(ctx, prevStart, prevEnd)
+	rawPrevTxs, err := store.ListTransactionsInRange(ctx, prevStart, prevEnd)
 	if err != nil {
 		return nil, err
 	}
+
+	txs := filterTransactions(rawTxs, opts)
+	prevTxs := filterTransactions(rawPrevTxs, opts)
 
 	var total, totalIncome, totalRefund, prevTotal float64
 	for _, t := range prevTxs {
@@ -105,6 +187,10 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 
 	catTotals := make(map[string]*domain.CategorySpend)
 	merchantTotals := make(map[string]*MerchantSpend)
+	pmTotals := make(map[string]*PaymentMethodSpend)
+	tagTotals := make(map[string]*TagSpend)
+	expenseTxs := make([]domain.Transaction, 0)
+	spendTxCount := 0
 
 	for _, t := range txs {
 		txType := domain.NormalizeTxType(t.TxType)
@@ -116,6 +202,7 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 			continue
 		}
 
+		spendTxCount++
 		delta := t.Amount
 		if txType == domain.TxTypeRefund {
 			totalRefund += t.Amount
@@ -147,6 +234,8 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 		cs.Count++
 
 		if txType == domain.TxTypeExpense {
+			expenseTxs = append(expenseTxs, t)
+
 			mName := strings.TrimSpace(t.Merchant)
 			if mName == "" {
 				mName = "未命名商戶"
@@ -158,6 +247,32 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 			}
 			ms.TotalAmount += t.Amount
 			ms.Count++
+
+			pmName := strings.TrimSpace(t.PaymentMethod)
+			if pmName == "" {
+				pmName = "未指定"
+			}
+			ps, ok := pmTotals[pmName]
+			if !ok {
+				ps = &PaymentMethodSpend{PaymentMethod: pmName}
+				pmTotals[pmName] = ps
+			}
+			ps.TotalAmount += t.Amount
+			ps.Count++
+
+			for _, rawTag := range t.Tags {
+				tg := strings.TrimSpace(rawTag)
+				if tg == "" {
+					continue
+				}
+				ts, ok := tagTotals[tg]
+				if !ok {
+					ts = &TagSpend{Tag: tg}
+					tagTotals[tg] = ts
+				}
+				ts.TotalAmount += t.Amount
+				ts.Count++
+			}
 		}
 	}
 
@@ -180,9 +295,61 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 		topMerchants = topMerchants[:5]
 	}
 
+	sort.Slice(expenseTxs, func(i, j int) bool {
+		return expenseTxs[i].Amount > expenseTxs[j].Amount
+	})
+	topTxs := expenseTxs
+	if len(topTxs) > 3 {
+		topTxs = topTxs[:3]
+	}
+
+	paymentMethods := make([]PaymentMethodSpend, 0, len(pmTotals))
+	for _, ps := range pmTotals {
+		paymentMethods = append(paymentMethods, *ps)
+	}
+	sort.Slice(paymentMethods, func(i, j int) bool {
+		return paymentMethods[i].TotalAmount > paymentMethods[j].TotalAmount
+	})
+
+	topTags := make([]TagSpend, 0, len(tagTotals))
+	for _, ts := range tagTotals {
+		topTags = append(topTags, *ts)
+	}
+	sort.Slice(topTags, func(i, j int) bool {
+		return topTags[i].TotalAmount > topTags[j].TotalAmount
+	})
+	if len(topTags) > 5 {
+		topTags = topTags[:5]
+	}
+
+	elapsedDays := int(math.Round(end.Sub(start).Hours() / 24))
+	if elapsedDays < 1 {
+		elapsedDays = 1
+	}
+	dailyAvg := total / float64(elapsedDays)
+	var projected float64
+	if period == "monthly" && totalCycleDays > elapsedDays && total > 0 {
+		projected = dailyAvg * float64(totalCycleDays)
+	}
+
 	var deltaPct float64
 	if prevTotal > 0 {
 		deltaPct = ((total - prevTotal) / prevTotal) * 100
+	}
+
+	// Append active filter summary to label if any filter is applied
+	var filterNotes []string
+	if strings.TrimSpace(opts.Tag) != "" {
+		filterNotes = append(filterNotes, "#"+strings.TrimSpace(opts.Tag))
+	}
+	if strings.TrimSpace(opts.PaymentMethod) != "" {
+		filterNotes = append(filterNotes, strings.TrimSpace(opts.PaymentMethod))
+	}
+	if len(opts.ExcludeCategories) > 0 {
+		filterNotes = append(filterNotes, fmt.Sprintf("排除 %d 分類", len(opts.ExcludeCategories)))
+	}
+	if len(filterNotes) > 0 {
+		label = fmt.Sprintf("%s · %s", label, strings.Join(filterNotes, " / "))
 	}
 
 	data := &ReportData{
@@ -196,12 +363,18 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 		TotalRefund:      totalRefund,
 		PrevTotalAmount:  prevTotal,
 		DeltaPercent:     deltaPct,
-		TransactionCount: len(txs),
+		TransactionCount: spendTxCount,
+		DailyAverage:     dailyAvg,
+		ProjectedSpend:   projected,
+		MonthlyBudget:    settings.General.MonthlyBudget,
 		TopCategories:    topCats,
 		TopMerchants:     topMerchants,
+		TopTransactions:  topTxs,
+		PaymentMethods:   paymentMethods,
+		TopTags:          topTags,
 	}
 
-	if useAI && len(txs) > 0 && llmFactory != nil {
+	if opts.UseAI && len(txs) > 0 && llmFactory != nil {
 		llmCfg := llm.ApplyEnvFallback(settings.LLM)
 		if provider, err := llmFactory(llmCfg); err == nil {
 			if summary, err := buildAICommentary(ctx, provider, data, llmCfg.ReportSystemPrompt); err == nil {
@@ -214,7 +387,46 @@ func Generate(ctx context.Context, store *db.Store, llmFactory LLMFactory, perio
 	return data, nil
 }
 
-func periodBounds(period string, localNow time.Time) (start, end, prevStart, prevEnd time.Time, label, titlePrefix string) {
+func filterTransactions(txs []domain.Transaction, opts GenerateOptions) []domain.Transaction {
+	tagFilter := strings.ToLower(strings.TrimSpace(opts.Tag))
+	pmFilter := strings.ToLower(strings.TrimSpace(opts.PaymentMethod))
+	if tagFilter == "" && pmFilter == "" && len(opts.ExcludeCategories) == 0 {
+		return txs
+	}
+	excludeSet := make(map[string]struct{}, len(opts.ExcludeCategories))
+	for _, cid := range opts.ExcludeCategories {
+		if trimmed := strings.TrimSpace(cid); trimmed != "" {
+			excludeSet[trimmed] = struct{}{}
+		}
+	}
+	out := make([]domain.Transaction, 0, len(txs))
+	for _, t := range txs {
+		if len(excludeSet) > 0 {
+			if _, excluded := excludeSet[t.CategoryID]; excluded {
+				continue
+			}
+		}
+		if pmFilter != "" && !strings.Contains(strings.ToLower(t.PaymentMethod), pmFilter) {
+			continue
+		}
+		if tagFilter != "" {
+			matched := false
+			for _, tg := range t.Tags {
+				if strings.EqualFold(strings.TrimSpace(tg), tagFilter) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func periodBounds(period string, localNow time.Time, billingStartDay int) (start, end, prevStart, prevEnd time.Time, label, titlePrefix string, totalCycleDays int) {
 	loc := localNow.Location()
 	todayStart := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
 
@@ -226,6 +438,7 @@ func periodBounds(period string, localNow time.Time) (start, end, prevStart, pre
 		prevEnd = todayStart
 		label = todayStart.Format("2006-01-02")
 		titlePrefix = "📅 MoneyEasy 日報"
+		totalCycleDays = 1
 	case "weekly":
 		end = todayStart.AddDate(0, 0, 1)
 		start = todayStart.AddDate(0, 0, -6)
@@ -233,7 +446,36 @@ func periodBounds(period string, localNow time.Time) (start, end, prevStart, pre
 		prevStart = start.AddDate(0, 0, -7)
 		label = fmt.Sprintf("%s ~ %s", start.Format("01/02"), todayStart.Format("01/02"))
 		titlePrefix = "📆 MoneyEasy 週報"
+		totalCycleDays = 7
 	default: // monthly
+		if billingStartDay > 1 {
+			if localNow.Day() == billingStartDay {
+				// On cycle start day, report the just-completed cycle
+				end = time.Date(todayStart.Year(), todayStart.Month(), billingStartDay, 0, 0, 0, 0, loc)
+				start = end.AddDate(0, -1, 0)
+				prevStart = start.AddDate(0, -1, 0)
+				prevEnd = start
+				label = fmt.Sprintf("%s ~ %s", start.Format("2006/01/02"), end.AddDate(0, 0, -1).Format("01/02"))
+				totalCycleDays = int(math.Round(end.Sub(start).Hours() / 24))
+			} else {
+				var cycleStart time.Time
+				if localNow.Day() > billingStartDay {
+					cycleStart = time.Date(todayStart.Year(), todayStart.Month(), billingStartDay, 0, 0, 0, 0, loc)
+				} else {
+					cycleStart = time.Date(todayStart.Year(), todayStart.Month()-1, billingStartDay, 0, 0, 0, 0, loc)
+				}
+				cycleEnd := cycleStart.AddDate(0, 1, 0)
+				start = cycleStart
+				end = todayStart.AddDate(0, 0, 1)
+				prevStart = cycleStart.AddDate(0, -1, 0)
+				prevEnd = cycleStart
+				label = fmt.Sprintf("%s ~ %s (本週期至今)", start.Format("2006/01/02"), todayStart.Format("01/02"))
+				totalCycleDays = int(math.Round(cycleEnd.Sub(cycleStart).Hours() / 24))
+			}
+			titlePrefix = "📊 MoneyEasy 月報"
+			return start, end, prevStart, prevEnd, label, titlePrefix, totalCycleDays
+		}
+
 		if localNow.Day() == 1 {
 			prevMonth := todayStart.AddDate(0, -1, 0)
 			start = time.Date(prevMonth.Year(), prevMonth.Month(), 1, 0, 0, 0, 0, loc)
@@ -241,28 +483,80 @@ func periodBounds(period string, localNow time.Time) (start, end, prevStart, pre
 			prevStart = start.AddDate(0, -1, 0)
 			prevEnd = start
 			label = start.Format("2006-01")
+			totalCycleDays = int(math.Round(end.Sub(start).Hours() / 24))
 		} else {
 			start = time.Date(todayStart.Year(), todayStart.Month(), 1, 0, 0, 0, 0, loc)
 			end = todayStart.AddDate(0, 0, 1)
+			cycleEnd := start.AddDate(0, 1, 0)
 			prevStart = start.AddDate(0, -1, 0)
 			prevEnd = start
 			label = start.Format("2006-01") + " (本月至今)"
+			totalCycleDays = int(math.Round(cycleEnd.Sub(start).Hours() / 24))
 		}
 		titlePrefix = "📊 MoneyEasy 月報"
 	}
-	return start, end, prevStart, prevEnd, label, titlePrefix
+	return start, end, prevStart, prevEnd, label, titlePrefix, totalCycleDays
+}
+
+func renderProgressBar(pct float64, width int) string {
+	if width <= 0 {
+		width = 10
+	}
+	clamped := pct
+	if clamped < 0 {
+		clamped = 0
+	}
+	if clamped > 100 {
+		clamped = 100
+	}
+	filled := int(math.Round((clamped / 100.0) * float64(width)))
+	if filled > width {
+		filled = width
+	}
+	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
+}
+
+func formatSignedAmount(amount float64, currency string) string {
+	if amount >= 0 {
+		return "+" + domain.FormatAmount(amount, currency)
+	}
+	return "-" + domain.FormatAmount(-amount, currency)
 }
 
 func formatReportText(titlePrefix string, d *ReportData, templateOverride string) (string, string) {
 	title := fmt.Sprintf("%s (%s)", titlePrefix, d.Label)
 
+	budgetLine := ""
+	if d.Period == "monthly" && d.MonthlyBudget > 0 {
+		pct := (d.TotalAmount / d.MonthlyBudget) * 100
+		icon := "🎯"
+		if pct >= 100 {
+			icon = "🚨"
+		} else if pct >= 80 {
+			icon = "⚠️"
+		}
+		budgetLine = fmt.Sprintf("%s 全月預算：%s %.0f%% (%s / %s %s)",
+			icon, renderProgressBar(pct, 10), pct,
+			domain.FormatAmount(d.TotalAmount, d.Currency),
+			domain.FormatAmount(d.MonthlyBudget, d.Currency), d.Currency)
+	}
+
+	paceLine := ""
+	if d.Period != "daily" && d.TotalAmount > 0 {
+		paceLine = fmt.Sprintf("⏱️ 日均支出：%s %s", domain.FormatAmount(d.DailyAverage, d.Currency), d.Currency)
+		if d.ProjectedSpend > 0 {
+			paceLine += fmt.Sprintf(" · 預計全期：%s %s", domain.FormatAmount(d.ProjectedSpend, d.Currency), d.Currency)
+		}
+	}
+
+	netAmount := d.TotalIncome - d.TotalAmount
 	incomeLine := ""
 	if d.TotalIncome > 0 {
-		incomeLine = fmt.Sprintf("💵 總收入：%.0f %s（淨結餘 %+.0f %s）", d.TotalIncome, d.Currency, d.TotalIncome-d.TotalAmount, d.Currency)
+		incomeLine = fmt.Sprintf("💵 總收入：%s %s（淨結餘 %s %s）", domain.FormatAmount(d.TotalIncome, d.Currency), d.Currency, formatSignedAmount(netAmount, d.Currency), d.Currency)
 	}
 	refundLine := ""
 	if d.TotalRefund > 0 {
-		refundLine = fmt.Sprintf("↩️ 退款抵銷：%.0f %s", d.TotalRefund, d.Currency)
+		refundLine = fmt.Sprintf("↩️ 退款抵銷：%s %s", domain.FormatAmount(d.TotalRefund, d.Currency), d.Currency)
 	}
 	deltaLine := ""
 	if d.PrevTotalAmount > 0 {
@@ -270,7 +564,7 @@ func formatReportText(titlePrefix string, d *ReportData, templateOverride string
 		if d.DeltaPercent < 0 {
 			arrow = "📉"
 		}
-		deltaLine = fmt.Sprintf("%s 對比上期：%.0f %s (%+.1f%%)", arrow, d.PrevTotalAmount, d.Currency, d.DeltaPercent)
+		deltaLine = fmt.Sprintf("%s 對比上期：%s %s (%+.1f%%)", arrow, domain.FormatAmount(d.PrevTotalAmount, d.Currency), d.Currency, d.DeltaPercent)
 	}
 
 	var catBlock strings.Builder
@@ -281,7 +575,13 @@ func formatReportText(titlePrefix string, d *ReportData, templateOverride string
 			limit = 5
 		}
 		for _, c := range d.TopCategories[:limit] {
-			line := fmt.Sprintf("\n• %s %s：%.0f %s (%d筆)", c.CategoryIcon, c.CategoryName, c.TotalAmount, d.Currency, c.Count)
+			share := 0.0
+			if d.TotalAmount > 0 {
+				share = (c.TotalAmount / d.TotalAmount) * 100
+			}
+			line := fmt.Sprintf("\n• %s %s：%s %.0f%% · %s %s (%d筆)",
+				c.CategoryIcon, c.CategoryName, renderProgressBar(share, 6), share,
+				domain.FormatAmount(c.TotalAmount, d.Currency), d.Currency, c.Count)
 			if c.BudgetMonthly > 0 && d.Period == "monthly" {
 				line += fmt.Sprintf(" [預算 %.0f%%]", (c.TotalAmount/c.BudgetMonthly)*100)
 			}
@@ -289,11 +589,47 @@ func formatReportText(titlePrefix string, d *ReportData, templateOverride string
 		}
 	}
 
+	var topTxBlock strings.Builder
+	if len(d.TopTransactions) > 0 {
+		topTxBlock.WriteString("🏆 最大單筆消費 Top 3：")
+		for _, tx := range d.TopTransactions {
+			topTxBlock.WriteString(fmt.Sprintf("\n• %s：%s %s (%s)",
+				tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency,
+				tx.OccurredAt.Format("01/02")))
+		}
+	}
+
+	var pmBlock strings.Builder
+	if len(d.PaymentMethods) > 0 {
+		pmBlock.WriteString("💳 付款方式分佈：")
+		limit := len(d.PaymentMethods)
+		if limit > 5 {
+			limit = 5
+		}
+		for _, p := range d.PaymentMethods[:limit] {
+			share := 0.0
+			if d.TotalAmount > 0 {
+				share = (p.TotalAmount / d.TotalAmount) * 100
+			}
+			pmBlock.WriteString(fmt.Sprintf("\n• %s：%s %s (%.0f%%, %d筆)",
+				p.PaymentMethod, domain.FormatAmount(p.TotalAmount, d.Currency), d.Currency, share, p.Count))
+		}
+	}
+
+	var tagBlock strings.Builder
+	if len(d.TopTags) > 0 {
+		tagBlock.WriteString("🔖 熱門標籤：")
+		for _, tg := range d.TopTags {
+			tagBlock.WriteString(fmt.Sprintf("\n• #%s：%s %s (%d筆)",
+				tg.Tag, domain.FormatAmount(tg.TotalAmount, d.Currency), d.Currency, tg.Count))
+		}
+	}
+
 	var merchBlock strings.Builder
 	if len(d.TopMerchants) > 0 {
 		merchBlock.WriteString("🏪 常用商戶 Top 5：")
 		for _, m := range d.TopMerchants {
-			merchBlock.WriteString(fmt.Sprintf("\n• %s：%.0f %s (%d次)", m.Merchant, m.TotalAmount, d.Currency, m.Count))
+			merchBlock.WriteString(fmt.Sprintf("\n• %s：%s %s (%d次)", m.Merchant, domain.FormatAmount(m.TotalAmount, d.Currency), d.Currency, m.Count))
 		}
 	}
 
@@ -311,16 +647,23 @@ func formatReportText(titlePrefix string, d *ReportData, templateOverride string
 		"{{title}}", title,
 		"{{label}}", d.Label,
 		"{{period}}", d.Period,
-		"{{total_amount}}", fmt.Sprintf("%.0f", d.TotalAmount),
-		"{{total_income}}", fmt.Sprintf("%.0f", d.TotalIncome),
-		"{{total_refund}}", fmt.Sprintf("%.0f", d.TotalRefund),
-		"{{net_amount}}", fmt.Sprintf("%+.0f", d.TotalIncome-d.TotalAmount),
+		"{{total_amount}}", domain.FormatAmount(d.TotalAmount, d.Currency),
+		"{{total_income}}", domain.FormatAmount(d.TotalIncome, d.Currency),
+		"{{total_refund}}", domain.FormatAmount(d.TotalRefund, d.Currency),
+		"{{net_amount}}", formatSignedAmount(netAmount, d.Currency),
+		"{{daily_average}}", domain.FormatAmount(d.DailyAverage, d.Currency),
+		"{{projected_spend}}", domain.FormatAmount(d.ProjectedSpend, d.Currency),
 		"{{currency}}", d.Currency,
 		"{{transaction_count}}", fmt.Sprintf("%d", d.TransactionCount),
+		"{{budget_line}}", budgetLine,
+		"{{pace_line}}", paceLine,
 		"{{income_line}}", incomeLine,
 		"{{refund_line}}", refundLine,
 		"{{delta_line}}", deltaLine,
 		"{{top_categories_block}}", catBlock.String(),
+		"{{top_transactions_block}}", topTxBlock.String(),
+		"{{payment_methods_block}}", pmBlock.String(),
+		"{{top_tags_block}}", tagBlock.String(),
 		"{{top_merchants_block}}", merchBlock.String(),
 		"{{ai_summary_block}}", aiBlock,
 	).Replace(tmpl)
@@ -347,14 +690,18 @@ func formatReportText(titlePrefix string, d *ReportData, templateOverride string
 
 func buildAICommentary(ctx context.Context, provider llm.Provider, d *ReportData, promptOverride string) (string, error) {
 	var stats strings.Builder
-	stats.WriteString(fmt.Sprintf("Period: %s (%s)\nTotal: %.0f %s (%d transactions)\nPrevious Period Total: %.0f %s (%.1f%%)\nCategories:\n",
-		d.Period, d.Label, d.TotalAmount, d.Currency, d.TransactionCount, d.PrevTotalAmount, d.Currency, d.DeltaPercent))
+	stats.WriteString(fmt.Sprintf("Period: %s (%s)\nTotal: %s %s (%d transactions, daily avg=%s)\nPrevious Period Total: %s %s (%.1f%%)\n",
+		d.Period, d.Label, domain.FormatAmount(d.TotalAmount, d.Currency), d.Currency, d.TransactionCount, domain.FormatAmount(d.DailyAverage, d.Currency), domain.FormatAmount(d.PrevTotalAmount, d.Currency), d.Currency, d.DeltaPercent))
+	if d.MonthlyBudget > 0 {
+		stats.WriteString(fmt.Sprintf("Monthly Budget: %s %s (projected=%s)\n", domain.FormatAmount(d.MonthlyBudget, d.Currency), d.Currency, domain.FormatAmount(d.ProjectedSpend, d.Currency)))
+	}
+	stats.WriteString("Categories:\n")
 	for _, c := range d.TopCategories {
-		stats.WriteString(fmt.Sprintf("- %s: %.0f (%d tx, monthly budget=%.0f)\n", c.CategoryName, c.TotalAmount, c.Count, c.BudgetMonthly))
+		stats.WriteString(fmt.Sprintf("- %s: %s (%d tx, monthly budget=%s)\n", c.CategoryName, domain.FormatAmount(c.TotalAmount, d.Currency), c.Count, domain.FormatAmount(c.BudgetMonthly, d.Currency)))
 	}
 	stats.WriteString("Top Merchants:\n")
 	for _, m := range d.TopMerchants {
-		stats.WriteString(fmt.Sprintf("- %s: %.0f (%d times)\n", m.Merchant, m.TotalAmount, m.Count))
+		stats.WriteString(fmt.Sprintf("- %s: %s (%d times)\n", m.Merchant, domain.FormatAmount(m.TotalAmount, d.Currency), m.Count))
 	}
 
 	sys := strings.TrimSpace(promptOverride)

@@ -107,22 +107,29 @@ func (s *Scheduler) CheckAndSend(ctx context.Context, now time.Time) {
 
 // SendNow generates and dispatches a report immediately to channelIDs (or configured channels if empty).
 func (s *Scheduler) SendNow(ctx context.Context, period string, channelIDs []string, useAI bool) (*ReportData, error) {
+	return s.SendNowWithOptions(ctx, GenerateOptions{Period: period, UseAI: useAI, Now: time.Now()}, channelIDs)
+}
+
+// SendNowWithOptions generates a filtered/custom report and dispatches it immediately.
+func (s *Scheduler) SendNowWithOptions(ctx context.Context, opts GenerateOptions, channelIDs []string) (*ReportData, error) {
 	settings, err := s.store.GetAllSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if len(channelIDs) == 0 {
-		switch strings.ToLower(period) {
+		switch strings.ToLower(opts.Period) {
 		case "daily":
 			channelIDs = settings.Reports.Daily.ChannelIDs
 		case "weekly":
 			channelIDs = settings.Reports.Weekly.ChannelIDs
 		case "monthly":
 			channelIDs = settings.Reports.Monthly.ChannelIDs
+		default:
+			channelIDs = settings.Reports.Monthly.ChannelIDs
 		}
 	}
 
-	data, err := Generate(ctx, s.store, s.llmFactory, period, useAI, time.Now())
+	data, err := GenerateWithOptions(ctx, s.store, s.llmFactory, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +137,7 @@ func (s *Scheduler) SendNow(ctx context.Context, period string, channelIDs []str
 		return data, fmt.Errorf("dispatcher not configured")
 	}
 	err = s.dispatcher.DispatchToChannels(ctx, channelIDs, notify.NotificationEvent{
-		Type:      eventTypeForPeriod(period),
+		Type:      eventTypeForPeriod(opts.Period),
 		Title:     data.Title,
 		Message:   data.Message,
 		Timestamp: time.Now().UTC(),

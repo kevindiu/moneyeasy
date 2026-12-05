@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/kevindiu/moneyeasy/internal/db"
@@ -13,6 +14,7 @@ import (
 
 // RecurringScheduler automatically creates transactions for due RecurringRules.
 type RecurringScheduler struct {
+	mu         sync.Mutex
 	store      *db.Store
 	dispatcher *notify.Dispatcher
 }
@@ -43,6 +45,9 @@ func (s *RecurringScheduler) Start(ctx context.Context) {
 
 // ProcessDue executes all enabled recurring rules whose NextRunDate <= today (in user timezone).
 func (s *RecurringScheduler) ProcessDue(ctx context.Context, now time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	settings, err := s.store.GetAllSettings(ctx)
 	if err != nil {
 		return 0, err

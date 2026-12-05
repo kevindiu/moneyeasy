@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles, Trash2, X } from 'lucide-react';
+import { ChevronDown, Sparkles, Trash2, X } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type { Category, Transaction, TxType } from '../types';
@@ -24,6 +24,7 @@ interface QuickAddModalProps {
   initial?: QuickAddInitialData;
   categories: Category[];
   paymentMethods: string[];
+  commonTags?: string[];
   defaultCurrency: string;
   onClose: () => void;
   onSubmit: (data: {
@@ -55,6 +56,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   initial,
   categories,
   paymentMethods,
+  commonTags = [],
   defaultCurrency,
   onClose,
   onSubmit,
@@ -77,6 +79,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   const [parseMsg, setParseMsg] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [showMoreOptions, setShowMoreOptions] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -94,7 +97,19 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     setTagsText((initial?.tags || []).join(', '));
     setNote(initial?.note || '');
     setCreateRule(false);
-  }, [open, initial, categories, paymentMethods, defaultCurrency]);
+    setShowMoreOptions(mode !== 'create' || Boolean(initial?.note));
+    // Only re-initialize when modal opens or switches target transaction/mode
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, mode, initial?.id]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -182,12 +197,21 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4">
-      <div className="w-full sm:max-w-lg bg-slate-900 border border-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl max-h-[92vh] flex flex-col">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
-          <h2 className="text-lg font-semibold text-white">{title}</h2>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4"
+    >
+      <div className="w-full sm:max-w-lg bg-slate-900 border border-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 shrink-0">
+          <h2 className="text-base sm:text-lg font-semibold text-white">{title}</h2>
           <button
             type="button"
+            aria-label={tr('關閉', 'Close', '閉じる')}
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
           >
@@ -195,9 +219,10 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+          <div className="p-5 space-y-4 overflow-y-auto flex-1">
           {error && (
-            <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/30 text-red-300 text-sm">
+            <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-300 text-sm">
               {error}
             </div>
           )}
@@ -220,7 +245,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                       handleQuickParse();
                     }
                   }}
-                  className="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  className="flex-1 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
                 />
                 <button
                   type="button"
@@ -347,7 +372,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
               placeholder={tr('或自訂付款方式', 'Or custom payment method', 'またはカスタム支払方法')}
               value={paymentMethod}
               onChange={(e) => setPaymentMethod(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
             />
           </div>
 
@@ -356,6 +381,36 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             <label className="block text-xs font-medium text-slate-400 mb-1">
               {tr('標籤 Tags（逗號分隔，例如 travel, reimbursable）', 'Tags (comma-separated, e.g. travel, reimbursable)', 'タグ（カンマ区切り、例: travel, business）')}
             </label>
+            {commonTags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {commonTags.map((tag) => {
+                  const currentTags = tagsText
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  const active = currentTags.some((t) => t.toLowerCase() === tag.toLowerCase());
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => {
+                        const next = active
+                          ? currentTags.filter((t) => t.toLowerCase() !== tag.toLowerCase())
+                          : [...currentTags, tag];
+                        setTagsText(next.join(', '));
+                      }}
+                      className={`px-2.5 py-0.5 rounded-full text-xs border transition ${
+                        active
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <input
               type="text"
               placeholder="e.g. travel, business, split"
@@ -365,27 +420,39 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             />
           </div>
 
-          {/* Date/Time & Note */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">{tr('消費時間', 'Date & Time', '日時')}</label>
-              <input
-                type="datetime-local"
-                value={occurredAt}
-                onChange={(e) => setOccurredAt(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">{tr('備註', 'Note', 'メモ')}</label>
-              <input
-                type="text"
-                placeholder={tr('可留空', 'Optional', '任意')}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
-              />
-            </div>
+          {/* Collapsible Date/Time & Note */}
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => setShowMoreOptions((v) => !v)}
+              className="flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-200 transition"
+            >
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showMoreOptions ? 'rotate-180' : ''}`} />
+              {tr('更多選項（時間・備註）', 'More options (Date & Note)', '詳細オプション（日時・メモ）')}
+            </button>
+            {showMoreOptions && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">{tr('消費時間', 'Date & Time', '日時')}</label>
+                  <input
+                    type="datetime-local"
+                    value={occurredAt}
+                    onChange={(e) => setOccurredAt(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">{tr('備註', 'Note', 'メモ')}</label>
+                  <input
+                    type="text"
+                    placeholder={tr('可留空', 'Optional', '任意')}
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {mode === 'edit' && (
@@ -415,8 +482,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
               )}
             </label>
           )}
+          </div>
 
-          <div className="flex items-center justify-between gap-3 pt-2">
+          <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-t border-slate-800 bg-slate-900 shrink-0 pb-safe">
             {mode === 'edit' && initial?.id && onDelete ? (
               <button
                 type="button"

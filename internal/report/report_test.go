@@ -147,3 +147,86 @@ func TestGenerateAndDispatchReportToSelectedChannel(t *testing.T) {
 		t.Fatalf("unexpected monthly report: %+v", monthly)
 	}
 }
+
+func TestReportCustomRangeFiltersAndRichInsights(t *testing.T) {
+	store, err := db.Open(t.TempDir() + "/report_filters.db")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+
+	_ = store.SaveSetting(ctx, "general", domain.GeneralSettings{
+		DefaultCurrency:      "USD",
+		Timezone:             "UTC",
+		PaymentMethods:       []string{"Credit Card", "Cash"},
+		BillingCycleStartDay: 1,
+		MonthlyBudget:        500,
+		BudgetAlertThreshold: 80,
+	})
+
+	_ = store.CreateTransaction(ctx, &domain.Transaction{
+		TxType:        domain.TxTypeExpense,
+		Amount:        250,
+		Currency:      "USD",
+		Merchant:      "Flight Ticket",
+		CategoryID:    "cat_transport",
+		PaymentMethod: "Credit Card",
+		Tags:          []string{"travel"},
+		OccurredAt:    time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC),
+		Source:        "manual",
+	})
+	_ = store.CreateTransaction(ctx, &domain.Transaction{
+		TxType:        domain.TxTypeExpense,
+		Amount:        150,
+		Currency:      "USD",
+		Merchant:      "Hotel Stay",
+		CategoryID:    "cat_other",
+		PaymentMethod: "Credit Card",
+		Tags:          []string{"travel"},
+		OccurredAt:    time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC),
+		Source:        "manual",
+	})
+	_ = store.CreateTransaction(ctx, &domain.Transaction{
+		TxType:        domain.TxTypeExpense,
+		Amount:        40,
+		Currency:      "USD",
+		Merchant:      "Local Lunch",
+		CategoryID:    "cat_food",
+		PaymentMethod: "Cash",
+		Tags:          []string{"daily"},
+		OccurredAt:    time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC),
+		Source:        "manual",
+	})
+
+	// 1. Monthly report includes budget bar, pace, top transactions, payment methods, and tags
+	monthly, err := GenerateWithOptions(ctx, store, nil, GenerateOptions{
+		Period: "monthly",
+		Now:    time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("GenerateWithOptions monthly: %v", err)
+	}
+	if monthly.TotalAmount != 440 || len(monthly.TopTransactions) != 3 || len(monthly.PaymentMethods) != 2 || len(monthly.TopTags) != 2 {
+		t.Fatalf("unexpected rich metrics: total=%.2f topTx=%d pm=%d tags=%d", monthly.TotalAmount, len(monthly.TopTransactions), len(monthly.PaymentMethods), len(monthly.TopTags))
+	}
+	if !strings.Contains(monthly.Message, "全月預算") || !strings.Contains(monthly.Message, "最大單筆消費") || !strings.Contains(monthly.Message, "付款方式分佈") || !strings.Contains(monthly.Message, "#travel") {
+		t.Fatalf("expected rich blocks in report message, got:\n%s", monthly.Message)
+	}
+
+	// 2. Custom range + tag filter + exclude category
+	filtered, err := GenerateWithOptions(ctx, store, nil, GenerateOptions{
+		Period:            "custom",
+		FromDate:          "2026-12-01",
+		ToDate:            "2026-12-05",
+		Tag:               "travel",
+		ExcludeCategories: []string{"cat_other"},
+		Now:               time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("GenerateWithOptions custom: %v", err)
+	}
+	if filtered.TotalAmount != 250 || filtered.TransactionCount != 1 {
+		t.Fatalf("expected only Flight Ticket (250), got total=%.2f count=%d", filtered.TotalAmount, filtered.TransactionCount)
+	}
+}

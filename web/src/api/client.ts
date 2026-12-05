@@ -242,6 +242,12 @@ export const api = {
       body: JSON.stringify({ ...cfg, sample_text: sampleText }),
     }),
 
+  listLLMModels: (cfg: { provider: string; api_key?: string; base_url?: string }) =>
+    request<{ provider: string; models: string[] }>('/settings/llm/models', {
+      method: 'POST',
+      body: JSON.stringify(cfg),
+    }),
+
   getLLMDefaults: () =>
     request<{
       extraction_system_prompt: string;
@@ -287,12 +293,24 @@ export const api = {
 
   parseQuickText: (text: string) =>
     request<QuickParseResult>('/parse/text', { method: 'POST', body: JSON.stringify({ text }) }),
-  previewReport: (period: 'daily' | 'weekly' | 'monthly', use_ai: boolean) =>
-    request<ReportData>('/reports/preview', { method: 'POST', body: JSON.stringify({ period, use_ai }) }),
-  sendReportNow: (period: 'daily' | 'weekly' | 'monthly', channel_ids: string[], use_ai: boolean) =>
+  previewReport: (
+    period: 'daily' | 'weekly' | 'monthly' | 'custom',
+    use_ai: boolean,
+    filters?: import('../types').ReportFilterOptions,
+  ) =>
+    request<ReportData>('/reports/preview', {
+      method: 'POST',
+      body: JSON.stringify({ period, use_ai, ...filters }),
+    }),
+  sendReportNow: (
+    period: 'daily' | 'weekly' | 'monthly' | 'custom',
+    channel_ids: string[],
+    use_ai: boolean,
+    filters?: import('../types').ReportFilterOptions,
+  ) =>
     request<ReportData>('/reports/send', {
       method: 'POST',
-      body: JSON.stringify({ period, channel_ids, use_ai }),
+      body: JSON.stringify({ period, channel_ids, use_ai, ...filters }),
     }),
 
   exportConfig: () => request<unknown>('/config/export'),

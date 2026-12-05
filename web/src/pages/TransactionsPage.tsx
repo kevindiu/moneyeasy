@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Download, RotateCcw, Search, Upload } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, Download, RotateCcw, Search, SlidersHorizontal, Upload } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type { Category, Transaction, TxType } from '../types';
@@ -8,7 +8,10 @@ import { formatMoney, getTxTypeMeta } from './DashboardPage';
 interface TransactionsPageProps {
   refreshKey: number;
   categories: Category[];
+  commonTags?: string[];
   defaultCurrency?: string;
+  initialCategoryId?: string;
+  initialMonth?: string;
   onEditTx: (tx: Transaction) => void;
   onOpenCSVImport?: () => void;
 }
@@ -18,7 +21,10 @@ const PAGE_SIZE = 100;
 export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   refreshKey,
   categories,
+  commonTags = [],
   defaultCurrency = 'USD',
+  initialCategoryId = '',
+  initialMonth = '',
   onEditTx,
   onOpenCSVImport,
 }) => {
@@ -28,14 +34,35 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [tag, setTag] = useState('');
-  const [month, setMonth] = useState('');
-  const [categoryId, setCategoryId] = useState('');
+  const [debouncedTag, setDebouncedTag] = useState('');
+  const [month, setMonth] = useState(initialMonth);
+  const [categoryId, setCategoryId] = useState(initialCategoryId);
   const [source, setSource] = useState('');
   const [txType, setTxType] = useState<'' | TxType>('');
+  const [showMobileFilters, setShowMobileFilters] = useState(Boolean(initialCategoryId || initialMonth));
+  const reqGenRef = useRef(0);
+
+  useEffect(() => {
+    if (initialCategoryId) setCategoryId(initialCategoryId);
+  }, [initialCategoryId]);
+
+  useEffect(() => {
+    if (initialMonth !== undefined) setMonth(initialMonth);
+  }, [initialMonth]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(query);
+      setDebouncedTag(tag);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [query, tag]);
 
   useEffect(() => {
     let active = true;
+    const gen = ++reqGenRef.current;
     setLoading(true);
     api
       .listTransactions({
@@ -43,27 +70,28 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
         category_id: categoryId,
         source,
         tx_type: txType,
-        tag,
-        q: query,
+        tag: debouncedTag,
+        q: debouncedQuery,
         limit: PAGE_SIZE,
         offset: 0,
       })
       .then((res) => {
-        if (active) {
+        if (active && reqGenRef.current === gen) {
           setTxs(res);
           setHasMore(res.length === PAGE_SIZE);
         }
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active && reqGenRef.current === gen) setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [month, categoryId, source, txType, tag, query, refreshKey]);
+  }, [month, categoryId, source, txType, debouncedTag, debouncedQuery, refreshKey]);
 
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
+    const gen = reqGenRef.current;
     setLoadingMore(true);
     try {
       const next = await api.listTransactions({
@@ -71,15 +99,17 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
         category_id: categoryId,
         source,
         tx_type: txType,
-        tag,
-        q: query,
+        tag: debouncedTag,
+        q: debouncedQuery,
         limit: PAGE_SIZE,
         offset: txs.length,
       });
-      setTxs((prev) => [...prev, ...next]);
-      setHasMore(next.length === PAGE_SIZE);
+      if (reqGenRef.current === gen) {
+        setTxs((prev) => [...prev, ...next]);
+        setHasMore(next.length === PAGE_SIZE);
+      }
     } finally {
-      setLoadingMore(false);
+      if (reqGenRef.current === gen) setLoadingMore(false);
     }
   };
 
@@ -89,7 +119,8 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   }, 0);
   const incomeTotal = txs.reduce((sum, tx) => (tx.tx_type === 'income' ? sum + tx.amount : sum), 0);
   const displayCurrency = txs[0]?.currency || defaultCurrency || 'USD';
-  const hasFilters = Boolean(query || tag || month || categoryId || source || txType);
+  const activeExtraFilterCount = [tag, month, categoryId, source, txType].filter(Boolean).length;
+  const hasFilters = Boolean(query || activeExtraFilterCount > 0);
 
   const clearFilters = () => {
     setQuery('');
@@ -162,43 +193,63 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
         </div>
       </div>
 
-      {/* Filters */}
-      <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
-        <div className="relative sm:col-span-2">
-          <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+      {/* Filters (compact on mobile with expandable filter drawer) */}
+      <div className="space-y-2">
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder={t('tx.searchPlaceholder')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowMobileFilters((v) => !v)}
+            className={`sm:hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium shrink-0 transition ${
+              showMobileFilters || activeExtraFilterCount > 0
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-slate-900 border-slate-800 text-slate-300'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            {tr('篩選', 'Filters', '絞込')}
+            {activeExtraFilterCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-bold leading-none">
+                {activeExtraFilterCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className={`${showMobileFilters ? 'grid' : 'hidden'} sm:grid grid-cols-1 sm:grid-cols-5 gap-2`}>
           <input
             type="text"
-            placeholder={t('tx.searchPlaceholder')}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus:border-emerald-500"
+            placeholder={t('tx.tagPlaceholder')}
+            value={tag}
+            onChange={(e) => setTag(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus:border-emerald-500"
           />
-        </div>
-        <input
-          type="text"
-          placeholder={t('tx.tagPlaceholder')}
-          value={tag}
-          onChange={(e) => setTag(e.target.value)}
-          className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus:border-emerald-500"
-        />
-        <select
-          value={categoryId}
-          onChange={(e) => setCategoryId(e.target.value)}
-          className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-        >
-          <option value="">{t('tx.allCategories')}</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.icon} {c.name}
-            </option>
-          ))}
-        </select>
-        <div className="flex gap-2">
+          <select
+            value={categoryId}
+            onChange={(e) => setCategoryId(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+          >
+            <option value="">{t('tx.allCategories')}</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.icon} {c.name}
+              </option>
+            ))}
+          </select>
           <input
             type="month"
             value={month}
             onChange={(e) => setMonth(e.target.value)}
-            className="flex-1 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+            className="px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
           />
           <select
             value={source}
@@ -213,30 +264,69 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
             <option value="recurring">Recurring</option>
             <option value="telegram">Telegram</option>
           </select>
+          <select
+            value={txType}
+            onChange={(e) => setTxType(e.target.value as '' | TxType)}
+            className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+          >
+            <option value="">{t('tx.allTypes')}</option>
+            <option value="expense">{t('tx.type.expense')}</option>
+            <option value="income">{t('tx.type.income')}</option>
+            <option value="refund">{t('tx.type.refund')}</option>
+            <option value="transfer">{t('tx.type.transfer')}</option>
+          </select>
         </div>
-        <select
-          value={txType}
-          onChange={(e) => setTxType(e.target.value as '' | TxType)}
-          className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
-        >
-          <option value="">{t('tx.allTypes')}</option>
-          <option value="expense">{t('tx.type.expense')}</option>
-          <option value="income">{t('tx.type.income')}</option>
-          <option value="refund">{t('tx.type.refund')}</option>
-          <option value="transfer">{t('tx.type.transfer')}</option>
-        </select>
+
+        {commonTags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {commonTags.map((ct) => {
+              const active = tag.trim().toLowerCase() === ct.toLowerCase();
+              return (
+                <button
+                  key={ct}
+                  type="button"
+                  onClick={() => setTag(active ? '' : ct)}
+                  className={`px-2 py-0.5 rounded-full text-[11px] border transition ${
+                    active
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                  }`}
+                >
+                  #{ct}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {hasFilters && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={clearFilters}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300 hover:text-emerald-300 hover:border-emerald-500/40 transition"
-          >
-            <RotateCcw className="w-3 h-3" />
-            {t('tx.clearFilters')}
-          </button>
+      {/* Filtered Summary Bar */}
+      {!loading && (txs.length > 0 || hasFilters) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-slate-900/80 border border-slate-800 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-slate-300 tabular-nums">
+            <span>
+              {tr(`顯示 ${txs.length} 筆`, `${txs.length} transactions`, `${txs.length} 件表示`)}
+              {hasMore ? '+' : ''}
+            </span>
+            <span className="text-white font-semibold">
+              {tr('淨支出', 'Net Spend', '純支出')}: {formatMoney(netSpend, displayCurrency)}
+            </span>
+            {incomeTotal > 0 && (
+              <span className="text-emerald-300">
+                {t('tx.type.income')}: +{formatMoney(incomeTotal, displayCurrency)}
+              </span>
+            )}
+          </div>
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800 text-slate-300 hover:text-emerald-300 transition"
+            >
+              <RotateCcw className="w-3 h-3" />
+              {t('tx.clearFilters')}
+            </button>
+          )}
         </div>
       )}
 

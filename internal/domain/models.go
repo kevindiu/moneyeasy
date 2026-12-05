@@ -182,8 +182,12 @@ type ChannelConfig struct {
 	// Extensible key-value map for future custom Target plugins
 	Params map[string]string `json:"params,omitempty"`
 	// Options
-	IgnoreRuleSkips bool `json:"ignore_rule_skips,omitempty"`
-	InteractiveBot  bool `json:"interactive_bot,omitempty"`
+	IgnoreRuleSkips bool    `json:"ignore_rule_skips,omitempty"`
+	InteractiveBot  bool    `json:"interactive_bot,omitempty"`
+	MinAmount       float64 `json:"min_amount,omitempty"`
+	QuietHoursStart string  `json:"quiet_hours_start,omitempty"` // HH:MM in user's timezone
+	QuietHoursEnd   string  `json:"quiet_hours_end,omitempty"`   // HH:MM in user's timezone
+	MessageTemplate string  `json:"message_template,omitempty"`  // Custom instant notification template
 }
 
 // NotificationChannel defines an outbound notification target instance.
@@ -197,11 +201,15 @@ type NotificationChannel struct {
 	CreatedAt time.Time     `json:"created_at"`
 }
 
-// GeneralSettings holds currency, timezone, and payment methods.
+// GeneralSettings holds currency, timezone, payment methods, billing cycle, budget, and common tags.
 type GeneralSettings struct {
-	DefaultCurrency string   `json:"default_currency"`
-	Timezone        string   `json:"timezone"`
-	PaymentMethods  []string `json:"payment_methods"`
+	DefaultCurrency      string   `json:"default_currency"`
+	Timezone             string   `json:"timezone"`
+	PaymentMethods       []string `json:"payment_methods"`
+	BillingCycleStartDay int      `json:"billing_cycle_start_day"` // 1..28 (default 1)
+	MonthlyBudget        float64  `json:"monthly_budget"`          // 0 = no overall limit
+	BudgetAlertThreshold int      `json:"budget_alert_threshold"`  // 0..100 percent (default 80, 0 = disabled)
+	CommonTags           []string `json:"common_tags"`             // 1-click quick tags
 }
 
 // LLMSettings configures the active LLM provider and extraction/report/CSV prompts.
@@ -386,10 +394,15 @@ type DailySpend struct {
 
 // DashboardSummary holds aggregated metrics for the Dashboard UI.
 type DashboardSummary struct {
-	Period             string          `json:"period"`
-	Label              string          `json:"label"`
-	Month              string          `json:"month"`
-	Currency           string          `json:"currency"`
+	Period               string          `json:"period"`
+	Label                string          `json:"label"`
+	Month                string          `json:"month"`
+	PeriodStart          string          `json:"period_start,omitempty"`
+	PeriodEnd            string          `json:"period_end,omitempty"`
+	BillingCycleStartDay int             `json:"billing_cycle_start_day,omitempty"`
+	MonthlyBudget        float64         `json:"monthly_budget,omitempty"`
+	BudgetAlertThreshold int             `json:"budget_alert_threshold,omitempty"`
+	Currency             string          `json:"currency"`
 	TotalAmount        float64         `json:"total_amount"`
 	TotalIncome        float64         `json:"total_income"`
 	TotalRefund        float64         `json:"total_refund"`

@@ -79,6 +79,18 @@ func TestShiftJISPayPayCSVPreviewAndCommit(t *testing.T) {
 		Timezone:        "Asia/Tokyo",
 		PaymentMethods:  jpPreset.PaymentMethods,
 	})
+	if err := store.CreateRule(ctx, &domain.Rule{
+		Name:      "Convenience Store Rule",
+		Scope:     "all",
+		RuleType:  "categorize",
+		Pattern:   "ローソン|Lawson",
+		MatchType: "regex",
+		Action:    domain.RuleAction{CategoryID: "cat_konbini"},
+		Priority:  20,
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("CreateRule: %v", err)
+	}
 
 	csvUTF8 := "取引日,取引内容,出金金額（円）,取引先\n" +
 		"2026/12/01 12:31:00,支払い,\"850\",セブン-イレブン\n" +

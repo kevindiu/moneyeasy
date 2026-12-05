@@ -98,6 +98,10 @@ export interface ChannelConfig {
   params?: Record<string, string>;
   ignore_rule_skips?: boolean;
   interactive_bot?: boolean;
+  min_amount?: number;
+  quiet_hours_start?: string;
+  quiet_hours_end?: string;
+  message_template?: string;
 }
 
 export interface NotificationChannel {
@@ -114,6 +118,10 @@ export interface GeneralSettings {
   default_currency: string;
   timezone: string;
   payment_methods: string[];
+  billing_cycle_start_day?: number;
+  monthly_budget?: number;
+  budget_alert_threshold?: number;
+  common_tags?: string[];
 }
 
 export interface LLMProviderMeta {
@@ -281,8 +289,16 @@ export interface CSVDetectResult {
   used_llm: boolean;
 }
 
+export interface ReportFilterOptions {
+  from_date?: string;
+  to_date?: string;
+  tag?: string;
+  payment_method?: string;
+  exclude_categories?: string[];
+}
+
 export interface ReportData {
-  period: 'daily' | 'weekly' | 'monthly';
+  period: 'daily' | 'weekly' | 'monthly' | 'custom';
   label: string;
   currency: string;
   total_amount: number;
@@ -291,6 +307,12 @@ export interface ReportData {
   prev_total_amount: number;
   delta_percent: number;
   transaction_count: number;
+  daily_average?: number;
+  projected_spend?: number;
+  monthly_budget?: number;
+  top_transactions?: Transaction[];
+  payment_methods?: Array<{ payment_method: string; total_amount: number; count: number }>;
+  top_tags?: Array<{ tag: string; total_amount: number; count: number }>;
   ai_summary?: string;
   title: string;
   message: string;
@@ -352,6 +374,11 @@ export interface DashboardSummary {
   period?: DashboardPeriod;
   label?: string;
   month: string;
+  period_start?: string;
+  period_end?: string;
+  billing_cycle_start_day?: number;
+  monthly_budget?: number;
+  budget_alert_threshold?: number;
   currency: string;
   total_amount: number;
   total_income: number;
