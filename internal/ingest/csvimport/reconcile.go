@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -69,6 +70,7 @@ type PreviewResponse struct {
 	DetectedProfile    *domain.CSVProfile `json:"detected_profile,omitempty"`
 	UsedLLMDetect      bool               `json:"used_llm_detect,omitempty"`
 	AICategorizedCount int                `json:"ai_categorized_count"`
+	AICategorizeError  string             `json:"ai_categorize_error,omitempty"`
 	Summary            PreviewSummary     `json:"summary"`
 	Rows               []PreviewRow       `json:"rows"`
 }
@@ -257,10 +259,18 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 	}
 
 	if useAI && llmFactory != nil && len(unmatchedNewIndices) > 0 {
-		resp.AICategorizedCount = batchCategorizeRows(ctx, llmFactory, settings.LLM, cats, resp.Rows, unmatchedNewIndices)
+		updated, aiErr := batchCategorizeRows(ctx, llmFactory, settings.LLM, cats, resp.Rows, unmatchedNewIndices)
+		resp.AICategorizedCount = updated
+		if aiErr != nil {
+			resp.AICategorizeError = aiErr.Error()
+		}
 	}
 
 	return resp, nil
+}
+
+func normalizeMerchantKey(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(s)), " "))
 }
 
 func batchCategorizeRows(
@@ -270,55 +280,82 @@ func batchCategorizeRows(
 	cats []domain.Category,
 	rows []PreviewRow,
 	indices []int,
-) int {
+) (int, error) {
 	cfg := llm.ApplyEnvFallback(llmCfg)
 	provider, err := llmFactory(cfg)
 	if err != nil {
-		return 0
+		log.Printf("csvimport: ai categorize init error: %v", err)
+		return 0, err
 	}
 
 	seen := make(map[string]bool)
 	merchants := make([]string, 0, len(indices))
 	for _, idx := range indices {
 		m := strings.TrimSpace(rows[idx].Merchant)
-		if m != "" && !seen[m] {
-			seen[m] = true
+		key := normalizeMerchantKey(m)
+		if key != "" && !seen[key] {
+			seen[key] = true
 			merchants = append(merchants, m)
 		}
 	}
 	if len(merchants) == 0 {
-		return 0
+		return 0, nil
 	}
 
 	catNames := make([]string, 0, len(cats))
 	for _, c := range cats {
 		catNames = append(catNames, c.Name)
 	}
-
 	sysPrompt := llm.BuildCSVCategorizePrompt(cfg.CSVCategorizeSystemPrompt, catNames)
-	merchantsJSON, _ := json.Marshal(merchants)
-	userPrompt := "Classify these merchants:\n" + string(merchantsJSON)
 
-	rawResp, err := provider.CompleteText(ctx, sysPrompt, userPrompt)
-	if err != nil {
-		return 0
-	}
+	const chunkSize = 25
+	normalizedMapping := make(map[string]string, len(merchants))
+	var firstErr error
 
-	cleaned := strings.TrimSpace(rawResp)
-	if start, end := strings.Index(cleaned, "{"), strings.LastIndex(cleaned, "}"); start >= 0 && end > start {
-		cleaned = cleaned[start : end+1]
-	}
+	for start := 0; start < len(merchants); start += chunkSize {
+		end := start + chunkSize
+		if end > len(merchants) {
+			end = len(merchants)
+		}
+		chunk := merchants[start:end]
+		merchantsJSON, _ := json.Marshal(chunk)
+		userPrompt := "Classify these merchants:\n" + string(merchantsJSON)
 
-	var mapping map[string]string
-	if err := json.Unmarshal([]byte(cleaned), &mapping); err != nil {
-		return 0
+		rawResp, err := provider.CompleteText(ctx, sysPrompt, userPrompt)
+		if err != nil {
+			log.Printf("csvimport: ai categorize batch [%d:%d] error: %v", start, end, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+
+		cleaned := strings.TrimSpace(rawResp)
+		if s, e := strings.Index(cleaned, "{"), strings.LastIndex(cleaned, "}"); s >= 0 && e > s {
+			cleaned = cleaned[s : e+1]
+		}
+
+		var mapping map[string]string
+		if err := json.Unmarshal([]byte(cleaned), &mapping); err != nil {
+			log.Printf("csvimport: ai categorize batch [%d:%d] json parse error: %v", start, end, err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("AI 回傳格式無法解析為 JSON: %w", err)
+			}
+			continue
+		}
+		for k, v := range mapping {
+			nk := normalizeMerchantKey(k)
+			if nk != "" && strings.TrimSpace(v) != "" {
+				normalizedMapping[nk] = strings.TrimSpace(v)
+			}
+		}
 	}
 
 	updated := 0
 	for _, idx := range indices {
-		m := strings.TrimSpace(rows[idx].Merchant)
-		suggested, ok := mapping[m]
-		if !ok || strings.TrimSpace(suggested) == "" {
+		nk := normalizeMerchantKey(rows[idx].Merchant)
+		suggested, ok := normalizedMapping[nk]
+		if !ok || suggested == "" {
 			continue
 		}
 		if cid := findCategoryID(cats, suggested); cid != "" {
@@ -326,7 +363,10 @@ func batchCategorizeRows(
 			updated++
 		}
 	}
-	return updated
+	if updated == 0 && firstErr != nil {
+		return 0, firstErr
+	}
+	return updated, firstErr
 }
 
 func findCategoryID(cats []domain.Category, name string) string {

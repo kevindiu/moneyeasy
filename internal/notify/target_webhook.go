@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -119,7 +120,8 @@ func (n *NtfyTarget) Send(ctx context.Context, client *http.Client, cfg domain.C
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Title", strings.ReplaceAll(ev.Title, "\n", " "))
+	cleanTitle := strings.ReplaceAll(strings.ReplaceAll(ev.Title, "\r", ""), "\n", " ")
+	req.Header.Set("Title", mime.BEncoding.Encode("utf-8", cleanTitle))
 	if strings.TrimSpace(cfg.Secret) != "" {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.Secret))
 	}

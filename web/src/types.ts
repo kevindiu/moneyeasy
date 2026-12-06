@@ -237,6 +237,7 @@ export interface CSVPreviewResponse {
   detected_profile?: CSVProfile;
   used_llm_detect?: boolean;
   ai_categorized_count: number;
+  ai_categorize_error?: string;
   summary: {
     total: number;
     new: number;

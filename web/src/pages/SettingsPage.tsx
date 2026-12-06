@@ -3377,6 +3377,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                               />
                               <span>
                                 {ch.name} ({ch.type})
+                                {!ch.enabled && (
+                                  <span className="ml-1 text-amber-400">
+                                    ({tr('已停用', 'Disabled', '無効')})
+                                  </span>
+                                )}
                               </span>
                             </label>
                           );
@@ -3921,7 +3926,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         : 'bg-slate-800 text-slate-500'
                     }`}
                   >
-                    {ch.enabled ? tr('啟用', 'Enabled', '有効') : tr('停用', 'Disabled', '無効')}
+                    {ch.enabled ? tr('● 已啟用', '● Enabled', '● 有効') : tr('○ 已停用', '○ Disabled', '○ 無効')}
                   </button>
                   <button
                     onClick={() => deleteChannel(ch.id)}

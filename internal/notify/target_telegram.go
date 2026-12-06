@@ -55,6 +55,9 @@ func (t *TelegramTarget) Send(ctx context.Context, client *http.Client, cfg doma
 	if ev.Message != "" {
 		text = ev.Title + "\n" + ev.Message
 	}
+	if runes := []rune(text); len(runes) > 4000 {
+		text = string(runes[:4000]) + "\n…"
+	}
 	payload := map[string]any{
 		"chat_id":                  cfg.ChatID,
 		"text":                     text,

@@ -279,6 +279,13 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
             )}
           </div>
 
+          {preview.ai_categorize_error && (
+            <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs break-all">
+              {tr('⚠️ AI 自動分類遇到錯誤（未能分類項目已暫設為預設分類）：', '⚠️ AI auto-categorization error (unclassified rows kept default category): ', '⚠️ AI自動分類でエラーが発生しました: ')}
+              {preview.ai_categorize_error}
+            </div>
+          )}
+
           <div className="rounded-2xl bg-slate-900 border border-slate-800 divide-y divide-slate-800">
             {preview.rows.map((r) => {
               const act = actions[r.row_number] || r.suggested_action;

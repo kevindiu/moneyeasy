@@ -163,6 +163,8 @@ func buildRFC822Message(from string, to []string, subject, body string) string {
 	boundary := "MoneyEasyAltBoundary9f8e7d6c"
 
 	htmlBody := buildEmailHTML(cleanSubj, body)
+	crlfBody := strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\n", "\r\n")
+	crlfHTML := strings.ReplaceAll(strings.ReplaceAll(htmlBody, "\r\n", "\n"), "\n", "\r\n")
 
 	var b strings.Builder
 	b.WriteString("From: " + sanitizeHeaderVal(from) + "\r\n")
@@ -173,10 +175,10 @@ func buildRFC822Message(from string, to []string, subject, body string) string {
 	b.WriteString("\r\n")
 	b.WriteString("--" + boundary + "\r\n")
 	b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
-	b.WriteString(body)
+	b.WriteString(crlfBody)
 	b.WriteString("\r\n--" + boundary + "\r\n")
 	b.WriteString("Content-Type: text/html; charset=UTF-8\r\n\r\n")
-	b.WriteString(htmlBody)
+	b.WriteString(crlfHTML)
 	b.WriteString("\r\n--" + boundary + "--\r\n")
 	return b.String()
 }
