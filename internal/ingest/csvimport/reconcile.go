@@ -185,7 +185,12 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 		Rows:             make([]PreviewRow, 0, len(parsed)),
 	}
 
-	unmatchedNewIndices := make([]int, 0)
+	type aiRowTarget struct {
+		idx              int
+		preserveCategory bool
+		preserveMerchant bool
+	}
+	aiTargets := make([]aiRowTarget, 0)
 	claimedTxIDs := make(map[string]bool)
 
 	for _, r := range parsed {
@@ -212,6 +217,7 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 		}
 
 		matchedRuleCat := false
+		matchedRuleMerchant := false
 		if act, ok := ingest.EvaluateCategorizeRuleAction(rules, "all", r.Merchant, r.RawLine); ok {
 			if act.CategoryID != "" {
 				pr.CategoryID = act.CategoryID
@@ -222,6 +228,7 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 			}
 			if strings.TrimSpace(act.Merchant) != "" {
 				pr.Merchant = strings.TrimSpace(act.Merchant)
+				matchedRuleMerchant = true
 			}
 		}
 
@@ -254,14 +261,30 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 		pr.Status = StatusNew
 		pr.SuggestedAction = ActionImportNew
 		resp.Summary.New++
-		if !matchedRuleCat && strings.TrimSpace(pr.Merchant) != "" {
-			unmatchedNewIndices = append(unmatchedNewIndices, len(resp.Rows))
+		if strings.TrimSpace(pr.Merchant) != "" {
+			aiTargets = append(aiTargets, aiRowTarget{
+				idx:              len(resp.Rows),
+				preserveCategory: matchedRuleCat,
+				preserveMerchant: matchedRuleMerchant,
+			})
 		}
 		resp.Rows = append(resp.Rows, pr)
 	}
 
-	if useAI && llmFactory != nil && len(unmatchedNewIndices) > 0 {
-		updated, aiErr := batchCategorizeRows(ctx, llmFactory, settings.LLM, cats, resp.Rows, unmatchedNewIndices)
+	if useAI && llmFactory != nil && len(aiTargets) > 0 {
+		indices := make([]int, len(aiTargets))
+		preserveCat := make(map[int]bool, len(aiTargets))
+		preserveMerch := make(map[int]bool, len(aiTargets))
+		for i, t := range aiTargets {
+			indices[i] = t.idx
+			if t.preserveCategory {
+				preserveCat[t.idx] = true
+			}
+			if t.preserveMerchant {
+				preserveMerch[t.idx] = true
+			}
+		}
+		updated, aiErr := batchCategorizeRows(ctx, llmFactory, settings.LLM, cats, resp.Rows, indices, preserveCat, preserveMerch)
 		resp.AICategorizedCount = updated
 		if aiErr != nil {
 			resp.AICategorizeError = aiErr.Error()
@@ -282,6 +305,8 @@ func batchCategorizeRows(
 	cats []domain.Category,
 	rows []PreviewRow,
 	indices []int,
+	preserveCategory map[int]bool,
+	preserveMerchant map[int]bool,
 ) (int, error) {
 	cfg := llm.ApplyEnvFallback(llmCfg)
 	provider, err := llmFactory(cfg)
@@ -383,13 +408,13 @@ func batchCategorizeRows(
 			continue
 		}
 		rowChanged := false
-		if item.Category != "" {
+		if !preserveCategory[idx] && item.Category != "" {
 			if cid := findCategoryID(cats, item.Category); cid != "" {
 				rows[idx].CategoryID = cid
 				rowChanged = true
 			}
 		}
-		if item.Merchant != "" {
+		if !preserveMerchant[idx] && item.Merchant != "" {
 			rows[idx].Merchant = item.Merchant
 			rows[idx].Branch = item.Branch
 			rowChanged = true

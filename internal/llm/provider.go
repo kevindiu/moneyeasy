@@ -24,6 +24,19 @@ Known payment methods: [{{payment_methods}}]
 User custom instructions:
 {{custom_instructions}}
 
+Merchant & Branch Separation Rules (IMPORTANT):
+- Always separate the chain/brand/store name ("merchant") from the branch, outlet, location, or store number ("branch") so transactions from different branches of the same brand share the exact same "merchant".
+- NEVER leave the branch/location suffix inside "merchant" once separated.
+- This applies whether or not there is a space between the brand and branch (e.g. Japanese/Chinese concatenated store names, bank statement codes, parentheses, or dashes).
+- Examples:
+  * "7-Eleven 旺角店" or "7-ELEVEN (MONG KOK)" -> "merchant": "7-Eleven", "branch": "旺角店" / "Mong Kok"
+  * "7仔 銅鑼灣分店" -> "merchant": "7仔", "branch": "銅鑼灣分店"
+  * "セブン-イレブン渋谷駅前店" or "セブン-イレブン 渋谷駅前店" -> "merchant": "セブン-イレブン", "branch": "渋谷駅前店"
+  * "ファミリーマート新宿南口店" -> "merchant": "ファミリーマート", "branch": "新宿南口店"
+  * "STARBUCKS COFFEE - CENTRAL" -> "merchant": "Starbucks", "branch": "Central"
+  * "McDonald's #1234" -> "merchant": "McDonald's", "branch": "#1234"
+  * "Apple.com/bill" (no branch) -> "merchant": "Apple", "branch": ""
+
 Return ONLY a valid JSON object matching this exact schema:
 {
   "is_expense": boolean (true if this is a recordable expense, refund, income, or transfer),
@@ -31,8 +44,8 @@ Return ONLY a valid JSON object matching this exact schema:
   "confidence": number (0.0 to 1.0),
   "amount": number (positive numeric amount, 0 if not recordable),
   "currency": string (3-letter ISO code like "JPY", "HKD", "USD", "TWD"),
-  "merchant": string (normalized brand, store, payer, or payee name WITHOUT branch/location suffix; e.g. "7-Eleven" instead of "7-Eleven Mong Kok", "セブン-イレブン" instead of "セブン-イレブン 渋谷店"; empty if unknown),
-  "branch": string (branch, store location, or outlet name if included in the merchant text, e.g. "旺角店", "渋谷店", "Central Branch"; empty string if none),
+  "merchant": string (normalized brand, store, payer, or payee name ONLY — without branch/location suffix; empty if unknown),
+  "branch": string (branch, store location, outlet, or store number if present; empty string if none),
   "occurred_at": string (ISO-8601 / RFC3339 timestamp with timezone if known, otherwise empty string),
   "payment_method": string (best match from known payment methods or app name),
   "category_suggestion": string (one of the allowed categories),
@@ -42,9 +55,10 @@ Return ONLY a valid JSON object matching this exact schema:
 const DefaultReportSystemPrompt = `你係一位簡潔貼地嘅個人理財助手，用繁體中文/廣東話寫 2 至 3 點消費總結同實用建議（總字數 120 字以內，唔好用 markdown 標題）。`
 
 const DefaultCSVCategorizeSystemPrompt = `You are a personal finance assistant. For each raw merchant string, classify it into one of the allowed categories: [{{categories}}].
-If a raw merchant name includes a branch or store location (e.g. "7-Eleven Mong Kok", "セブン-イレブン 渋谷店", "Starbucks Central"), separate the normalized store/brand name into "merchant" and the branch/location into "branch" (empty string if none).
+Always separate the normalized brand/chain name ("merchant") from any branch/store location/store number ("branch", empty string if none) — even when there is no space between them (e.g. "セブン-イレブン渋谷駅前店" -> merchant "セブン-イレブン", branch "渋谷駅前店"; "7-ELEVEN (MONG KOK)" -> merchant "7-Eleven", branch "Mong Kok"; "7仔 旺角店" -> merchant "7仔", branch "旺角店").
+Never repeat the branch name inside "merchant".
 Return ONLY a valid JSON object mapping each exact input string to an object with "category", "merchant", and "branch", e.g.:
-{"7-Eleven Mong Kok": {"category": "便利店", "merchant": "7-Eleven", "branch": "Mong Kok"}, "City Transit": {"category": "交通", "merchant": "City Transit", "branch": ""}}`
+{"7-Eleven 旺角店": {"category": "便利店", "merchant": "7-Eleven", "branch": "旺角店"}, "セブン-イレブン渋谷駅前店": {"category": "便利店", "merchant": "セブン-イレブン", "branch": "渋谷駅前店"}, "City Transit": {"category": "交通", "merchant": "City Transit", "branch": ""}}`
 
 const DefaultCSVDetectSystemPrompt = `You are a CSV schema detector for a personal finance app.
 Given the first few rows of a bank/card CSV, return ONLY valid JSON:
@@ -324,6 +338,10 @@ func BuildSystemPrompt(req ExtractRequest) string {
 			out += "\nUser custom instructions:\n" + req.CustomInstructions
 		}
 	}
+	// If user has a custom prompt that predates branch extraction, still instruct the model to separate merchant & branch.
+	if req.SystemPromptOverride != "" && !strings.Contains(strings.ToLower(req.SystemPromptOverride), `"branch"`) {
+		out += "\n\nAlso separate any store branch/location/outlet suffix from \"merchant\" into a \"branch\" JSON string field (empty string if none), so different branches of the same store share the exact same \"merchant\"."
+	}
 	return out
 }
 
@@ -376,5 +394,7 @@ func ParseJSONResult(raw string) (*ExtractResult, error) {
 	if err := json.Unmarshal([]byte(cleaned), &res); err != nil {
 		return nil, fmt.Errorf("parse llm json: %w (raw=%s)", err, raw)
 	}
+	res.Merchant = strings.TrimSpace(res.Merchant)
+	res.Branch = strings.TrimSpace(res.Branch)
 	return &res, nil
 }

@@ -213,12 +213,76 @@ func (m *mockCSVBranchLLM) ExtractExpense(_ context.Context, _ llm.ExtractReques
 	return &llm.ExtractResult{}, nil
 }
 func (m *mockCSVBranchLLM) CompleteText(_ context.Context, _, _ string) (string, error) {
-	return `{"7-Eleven 旺角店": {"category": "便利店", "merchant": "7-Eleven", "branch": "旺角店"}}`, nil
+	return `{"7-Eleven 旺角店": {"category": "便利店", "merchant": "7-Eleven", "branch": "旺角店"}, "セブン-イレブン渋谷駅前店": {"category": "便利店", "merchant": "セブン-イレブン", "branch": "渋谷駅前店"}}`, nil
 }
 
 func TestCSVBatchAISplitsMerchantAndBranch(t *testing.T) {
 	store := newCSVTestStore(t)
 	ctx := context.Background()
+
+	csvData := "Date,Merchant,Amount\n2026-12-01,7-Eleven 旺角店,35\n2026-12-01,セブン-イレブン渋谷駅前店,450\n"
+	preview, err := Preview(ctx, store, func(_ domain.LLMSettings) (llm.Provider, error) {
+		return &mockCSVBranchLLM{}, nil
+	}, []byte(csvData), "csv_generic", true)
+	if err != nil {
+		t.Fatalf("Preview error: %v", err)
+	}
+	if len(preview.Rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(preview.Rows))
+	}
+	// Row 0: split deterministically before AI, categorized via normalized "7-Eleven"
+	row0 := preview.Rows[0]
+	if row0.Merchant != "7-Eleven" || row0.Branch != "旺角店" || row0.CategoryID != "cat_konbini" {
+		t.Fatalf("expected row0 merchant=7-Eleven branch=旺角店 cat_konbini, got %+v", row0)
+	}
+	// Row 1: no-space CJK name split by AI
+	row1 := preview.Rows[1]
+	if row1.Merchant != "セブン-イレブン" || row1.Branch != "渋谷駅前店" || row1.CategoryID != "cat_konbini" {
+		t.Fatalf("expected row1 merchant=セブン-イレブン branch=渋谷駅前店 cat_konbini, got %+v", row1)
+	}
+
+	commitRes, err := Commit(ctx, store, nil, CommitRequest{
+		ProfileID: "csv_generic",
+		Rows: []CommitRow{{
+			RowNumber:     row0.RowNumber,
+			Action:        ActionImportNew,
+			OccurredAt:    row0.OccurredAt,
+			Merchant:      row0.Merchant,
+			Branch:        row0.Branch,
+			Amount:        row0.Amount,
+			Currency:      row0.Currency,
+			PaymentMethod: row0.PaymentMethod,
+			CategoryID:    row0.CategoryID,
+			RawLine:       row0.RawLine,
+		}},
+	})
+	if err != nil || commitRes.ImportedCount != 1 {
+		t.Fatalf("Commit failed: err=%v res=%+v", err, commitRes)
+	}
+
+	txs, err := store.ListTransactions(ctx, db.TransactionFilter{Query: "旺角店"})
+	if err != nil || len(txs) != 1 || txs[0].Merchant != "7-Eleven" || txs[0].Branch != "旺角店" {
+		t.Fatalf("expected persisted transaction with branch=旺角店, got %+v (err=%v)", txs, err)
+	}
+}
+
+func TestCSVRuleMatchedRowStillSplitsBranchViaAI(t *testing.T) {
+	store := newCSVTestStore(t)
+	ctx := context.Background()
+
+	// Create a categorize rule matching 7-Eleven -> cat_food (distinct from AI's cat_konbini)
+	if err := store.CreateRule(ctx, &domain.Rule{
+		Name:      "7-Eleven Rule",
+		Scope:     "all",
+		RuleType:  "categorize",
+		Pattern:   "7-Eleven",
+		MatchType: "contains",
+		Action:    domain.RuleAction{CategoryID: "cat_food"},
+		Priority:  10,
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("CreateRule: %v", err)
+	}
 
 	csvData := "Date,Merchant,Amount\n2026-12-01,7-Eleven 旺角店,35\n"
 	preview, err := Preview(ctx, store, func(_ domain.LLMSettings) (llm.Provider, error) {
@@ -231,31 +295,8 @@ func TestCSVBatchAISplitsMerchantAndBranch(t *testing.T) {
 		t.Fatalf("expected 1 row, got %d", len(preview.Rows))
 	}
 	row := preview.Rows[0]
-	if row.Merchant != "7-Eleven" || row.Branch != "旺角店" || row.CategoryID != "cat_konbini" {
-		t.Fatalf("expected merchant=7-Eleven branch=旺角店 cat_konbini, got %+v", row)
-	}
-
-	commitRes, err := Commit(ctx, store, nil, CommitRequest{
-		ProfileID: "csv_generic",
-		Rows: []CommitRow{{
-			RowNumber:     row.RowNumber,
-			Action:        ActionImportNew,
-			OccurredAt:    row.OccurredAt,
-			Merchant:      row.Merchant,
-			Branch:        row.Branch,
-			Amount:        row.Amount,
-			Currency:      row.Currency,
-			PaymentMethod: row.PaymentMethod,
-			CategoryID:    row.CategoryID,
-			RawLine:       row.RawLine,
-		}},
-	})
-	if err != nil || commitRes.ImportedCount != 1 {
-		t.Fatalf("Commit failed: err=%v res=%+v", err, commitRes)
-	}
-
-	txs, err := store.ListTransactions(ctx, db.TransactionFilter{Query: "旺角店"})
-	if err != nil || len(txs) != 1 || txs[0].Merchant != "7-Eleven" || txs[0].Branch != "旺角店" {
-		t.Fatalf("expected persisted transaction with branch=旺角店, got %+v (err=%v)", txs, err)
+	// Rule category preserved, while AI still split merchant and branch
+	if row.CategoryID != "cat_food" || row.Merchant != "7-Eleven" || row.Branch != "旺角店" {
+		t.Fatalf("expected cat_food + 7-Eleven + 旺角店, got %+v", row)
 	}
 }
