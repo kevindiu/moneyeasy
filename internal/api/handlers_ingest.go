@@ -17,6 +17,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	events, err := s.store.ListRawEvents(r.Context(), db.EventFilter{
 		Status: strings.TrimSpace(r.URL.Query().Get("status")),
 		Source: strings.TrimSpace(r.URL.Query().Get("source")),
+		Query:  strings.TrimSpace(r.URL.Query().Get("q")),
 		Limit:  parseIntQuery(r, "limit", 200),
 		Offset: parseIntQuery(r, "offset", 0),
 	})
@@ -63,6 +64,76 @@ func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleRetryEvent(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	res, err := s.pipeline.RetryEvent(r.Context(), id)
+	if err != nil {
+		if ingest.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "event not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleRetryPendingEvents(w http.ResponseWriter, r *http.Request) {
+	res, err := s.pipeline.RetryPendingEvents(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleDismissEvent(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	ev, err := s.pipeline.DismissEvent(r.Context(), id)
+	if err != nil {
+		if ingest.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "event not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, ev)
+}
+
+func (s *Server) handleClearEvents(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Statuses []string `json:"statuses"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	allowed := map[string]domain.RawEventStatus{
+		string(domain.EventStatusRecorded):    domain.EventStatusRecorded,
+		string(domain.EventStatusReconciled):  domain.EventStatusReconciled,
+		string(domain.EventStatusSkipped):     domain.EventStatusSkipped,
+		string(domain.EventStatusDuplicate):   domain.EventStatusDuplicate,
+		string(domain.EventStatusNeedsReview): domain.EventStatusNeedsReview,
+	}
+	valid := make([]domain.RawEventStatus, 0, len(req.Statuses))
+	for _, s := range req.Statuses {
+		if st, ok := allowed[strings.TrimSpace(strings.ToLower(s))]; ok {
+			valid = append(valid, st)
+		}
+	}
+	if len(valid) == 0 {
+		writeError(w, http.StatusBadRequest, "at least one valid status is required")
+		return
+	}
+	deleted, err := s.store.DeleteRawEventsByStatuses(r.Context(), valid)
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted_count": deleted})
 }
 
 func (s *Server) handleIngestPush(w http.ResponseWriter, r *http.Request) {

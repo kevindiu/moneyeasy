@@ -97,8 +97,12 @@ func (s *Server) Router(staticDir string) http.Handler {
 			ui.Post("/csv/commit", s.handleCSVCommit)
 
 			ui.Get("/events", s.handleListEvents)
+			ui.Post("/events/retry-pending", s.handleRetryPendingEvents)
+			ui.Post("/events/clear", s.handleClearEvents)
 			ui.Get("/events/{id}", s.handleGetEvent)
 			ui.Post("/events/{id}/record", s.handleForceRecordEvent)
+			ui.Post("/events/{id}/retry", s.handleRetryEvent)
+			ui.Post("/events/{id}/dismiss", s.handleDismissEvent)
 			ui.Delete("/events/{id}", s.handleDeleteEvent)
 
 			ui.Get("/categories", s.handleListCategories)
@@ -220,9 +224,14 @@ func spaHandler(staticDir string) http.HandlerFunc {
 		cleanPath := filepath.Clean(r.URL.Path)
 		target := filepath.Join(staticDir, cleanPath)
 		if info, err := os.Stat(target); err == nil && !info.IsDir() {
+			base := filepath.Base(cleanPath)
+			if base == "index.html" || base == "sw.js" || base == "registerSW.js" || base == "manifest.webmanifest" {
+				w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			}
 			fileServer.ServeHTTP(w, r)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 		http.ServeFile(w, r, filepath.Join(staticDir, "index.html"))
 	}
 }

@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Ban, CheckCircle2, ChevronDown, ChevronUp, PlusCircle, Send, Trash2 } from 'lucide-react';
+import {
+  Ban,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  EyeOff,
+  PlusCircle,
+  RefreshCw,
+  Search,
+  Send,
+  Trash2,
+} from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type { Category, RawEvent, RawEventStatus } from '../types';
@@ -74,6 +85,10 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   }, [initialStatus]);
   const [events, setEvents] = useState<RawEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [sourceFilter, setSourceFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [blacklistEvId, setBlacklistEvId] = useState<string | null>(null);
   const [blacklistKeyword, setBlacklistKeyword] = useState('');
@@ -94,7 +109,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     let active = true;
     setLoading(true);
     api
-      .listEvents({ status: statusFilter })
+      .listEvents({ status: statusFilter, source: sourceFilter, q: searchQuery })
       .then((res) => {
         if (active) setEvents(res);
       })
@@ -104,7 +119,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     return () => {
       active = false;
     };
-  }, [statusFilter, refreshKey]);
+  }, [statusFilter, sourceFilter, searchQuery, refreshKey]);
 
   const handleSimulate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -194,6 +209,84 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     });
   };
 
+  const flashNotice = (text: string) => {
+    setNotice(text);
+    setTimeout(() => setNotice(''), 3500);
+  };
+
+  const handleRetryOne = async (ev: RawEvent) => {
+    setRetryingId(ev.id);
+    try {
+      const res = await api.retryEvent(ev.id);
+      const st = res.event.status;
+      flashNotice(
+        tr(
+          `🔄 重試完成：狀態 = ${statusLabel(st, tr)}${res.event.skip_reason ? ` (${res.event.skip_reason})` : ''}`,
+          `🔄 Retry done: ${statusLabel(st, tr)}${res.event.skip_reason ? ` (${res.event.skip_reason})` : ''}`,
+          `🔄 再試行完了：${statusLabel(st, tr)}`,
+        ),
+      );
+      onRefresh();
+    } catch (err) {
+      flashNotice(`❌ ${tr('重試失敗', 'Retry failed', '再試行失敗')}: ${err instanceof Error ? err.message : 'unknown'}`);
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
+  const handleRetryAllPending = async () => {
+    setBatchBusy(true);
+    try {
+      const res = await api.retryPendingEvents();
+      if (res.total === 0) {
+        flashNotice(tr('目前無待確認事件需要重試', 'No pending events to retry', '再試行する未確認イベントはありません'));
+      } else {
+        flashNotice(
+          tr(
+            `🔄 已重試 ${res.total} 條：入帳 ${res.recorded + res.reconciled}、略過 ${res.skipped + res.duplicate}、仍待確認 ${res.needs_review}`,
+            `🔄 Retried ${res.total}: ${res.recorded + res.reconciled} recorded, ${res.skipped + res.duplicate} skipped, ${res.needs_review} still pending`,
+            `🔄 ${res.total} 件を再試行：記帳 ${res.recorded + res.reconciled}、スキップ ${res.skipped + res.duplicate}、要確認 ${res.needs_review}`,
+          ),
+        );
+      }
+      onRefresh();
+    } catch (err) {
+      flashNotice(`❌ ${tr('批次重試失敗', 'Batch retry failed', '一括再試行失敗')}: ${err instanceof Error ? err.message : 'unknown'}`);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleDismiss = async (ev: RawEvent) => {
+    try {
+      await api.dismissEvent(ev.id);
+      flashNotice(tr('✅ 已標記為略過', '✅ Marked as skipped', '✅ スキップ済みにしました'));
+      onRefresh();
+    } catch (err) {
+      flashNotice(`❌ ${err instanceof Error ? err.message : 'unknown'}`);
+    }
+  };
+
+  const handleClearByStatuses = async (statuses: string[], confirmMsg: string) => {
+    if (!confirm(confirmMsg)) return;
+    setBatchBusy(true);
+    try {
+      const res = await api.clearEvents(statuses);
+      flashNotice(
+        tr(
+          `🗑️ 已清除 ${res.deleted_count} 條事件紀錄（已入帳嘅交易唔會受影響）`,
+          `🗑️ Cleared ${res.deleted_count} event(s) (recorded transactions are unaffected)`,
+          `🗑️ ${res.deleted_count} 件のイベントを削除しました（記帳済みの取引は保持されます）`,
+        ),
+      );
+      onRefresh();
+    } catch (err) {
+      flashNotice(`❌ ${err instanceof Error ? err.message : 'unknown'}`);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const handleDelete = async (id: string) => {
     if (!confirm(tr('刪除呢條原始事件紀錄？', 'Delete this raw event?', 'このイベントを削除しますか？'))) return;
     await api.deleteEvent(id);
@@ -207,13 +300,60 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           <h1 className="text-xl font-bold text-white">{t('inbox.title')}</h1>
           <p className="text-xs text-slate-400">{t('inbox.subtitle')}</p>
         </div>
-        <button
-          onClick={() => setShowSim((v) => !v)}
-          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-emerald-300 border border-slate-700"
-        >
-          <Send className="w-3.5 h-3.5" />
-          {tr('測試 Push / Email 模擬器', 'Push / Email Simulator', 'Push / メールシミュレーター')}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={batchBusy}
+            onClick={handleRetryAllPending}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-xs font-medium text-amber-300 border border-amber-500/30 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${batchBusy ? 'animate-spin' : ''}`} />
+            {tr('重試全部待確認', 'Retry Pending', '未確認を一括再試行')}
+          </button>
+          <button
+            type="button"
+            disabled={batchBusy}
+            onClick={() =>
+              handleClearByStatuses(
+                ['recorded', 'reconciled'],
+                tr(
+                  '一鍵刪除所有「已記帳 / 已對數」嘅原始事件紀錄？（唔會刪除已記帳嘅交易紀錄）',
+                  'Delete all recorded & reconciled raw events? (Your saved transactions will NOT be affected.)',
+                  '記帳済・照合済のイベント履歴をすべて削除しますか？（登録済みの取引自体は削除されません）',
+                ),
+              )
+            }
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 border border-slate-700 disabled:opacity-50"
+          >
+            <Trash2 className="w-3.5 h-3.5 text-emerald-400" />
+            {tr('清除已記帳事件', 'Clear Recorded', '記帳済をクリア')}
+          </button>
+          <button
+            type="button"
+            disabled={batchBusy}
+            onClick={() =>
+              handleClearByStatuses(
+                ['skipped', 'duplicate'],
+                tr(
+                  '一鍵刪除所有「已略過 / 重覆」嘅事件紀錄？',
+                  'Delete all skipped & duplicate raw events?',
+                  'スキップ・重複イベントをすべて削除しますか？',
+                ),
+              )
+            }
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 border border-slate-700 disabled:opacity-50"
+          >
+            <Trash2 className="w-3.5 h-3.5 text-slate-400" />
+            {tr('清除已略過', 'Clear Skipped', 'スキップをクリア')}
+          </button>
+          <button
+            onClick={() => setShowSim((v) => !v)}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-emerald-300 border border-slate-700"
+          >
+            <Send className="w-3.5 h-3.5" />
+            {tr('模擬器', 'Simulator', 'シミュレーター')}
+          </button>
+        </div>
       </div>
 
       {notice && (
@@ -343,21 +483,45 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         </form>
       )}
 
-      {/* Status Filter Tabs */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {statusTabs.map((tabItem) => (
-          <button
-            key={tabItem.key || 'all'}
-            onClick={() => setStatusFilter(tabItem.key)}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap border transition ${
-              statusFilter === tabItem.key
-                ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
-                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
+      {/* Status Filter Tabs + Search/Source Filter */}
+      <div className="space-y-2.5">
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {statusTabs.map((tabItem) => (
+            <button
+              key={tabItem.key || 'all'}
+              onClick={() => setStatusFilter(tabItem.key)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap border transition ${
+                statusFilter === tabItem.key
+                  ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {tabItem.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={tr('搜尋 App / 寄件人 / 內容 / 略過原因...', 'Search app / sender / payload / reason...', 'アプリ / 差出人 / 内容 / 理由を検索...')}
+              className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
+            />
+          </div>
+          <select
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
           >
-            {tabItem.label}
-          </button>
-        ))}
+            <option value="">{tr('全部來源', 'All Sources', '全ソース')}</option>
+            <option value="push">Push</option>
+            <option value="email">Email</option>
+          </select>
+        </div>
       </div>
 
       {/* Events List */}
@@ -404,15 +568,37 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                     {ev.status !== 'recorded' && ev.status !== 'reconciled' ? (
-                      <button
-                        onClick={() => handleRescueClick(ev)}
-                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 text-xs font-medium border border-emerald-500/30"
-                      >
-                        <PlusCircle className="w-3.5 h-3.5" />
-                        {tr('補記', 'Rescue', '記帳')}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={retryingId === ev.id}
+                          onClick={() => handleRetryOne(ev)}
+                          title={tr('用最新 LLM / 規則重試解析', 'Retry with current LLM & rules', '最新のLLM・ルールで再試行')}
+                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 text-xs font-medium border border-sky-500/30 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${retryingId === ev.id ? 'animate-spin' : ''}`} />
+                          {retryingId === ev.id ? tr('重試中', 'Retrying', '再試行中') : tr('重試', 'Retry', '再試行')}
+                        </button>
+                        <button
+                          onClick={() => handleRescueClick(ev)}
+                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 text-xs font-medium border border-emerald-500/30"
+                        >
+                          <PlusCircle className="w-3.5 h-3.5" />
+                          {tr('補記', 'Rescue', '記帳')}
+                        </button>
+                        {ev.status === 'needs_review' && (
+                          <button
+                            type="button"
+                            onClick={() => handleDismiss(ev)}
+                            title={tr('標記為略過 (忽略)', 'Dismiss (mark as skipped)', 'スキップ扱いにする')}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800"
+                          >
+                            <EyeOff className="w-4 h-4" />
+                          </button>
+                        )}
+                      </>
                     ) : (
                       <span className="flex items-center gap-1 text-xs text-emerald-400 px-2 py-1">
                         <CheckCircle2 className="w-3.5 h-3.5" />

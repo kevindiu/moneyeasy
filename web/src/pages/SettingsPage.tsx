@@ -489,20 +489,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       }
     } catch (err) {
       setDynamicModels([]);
-      if (!silent) {
-        setModelsError((err as Error).message);
-      }
+      setModelsError((err as Error).message);
     } finally {
       setLoadingModels(false);
     }
   };
 
   useEffect(() => {
-    if (tab === 'llm' && (llm.api_key || llm.base_url || llm.provider === 'openai_compatible')) {
+    if (tab === 'llm') {
       fetchLLMModels(undefined, true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+  }, [tab, llm.provider]);
 
   const testLLMConnection = async () => {
     setLlmTesting(true);
@@ -2159,17 +2157,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
             <div>
               <div className="flex items-center justify-between gap-2 mb-1">
-                <label className="block text-xs text-slate-400">{tr('Model 模型', 'Model', 'モデル')}</label>
+                <label className="block text-xs text-slate-400">
+                  {tr('Model 模型', 'Model', 'モデル')}
+                  {dynamicModels.length > 0 && (
+                    <span className="ml-1.5 text-[10px] text-emerald-400">
+                      ({dynamicModels.length})
+                    </span>
+                  )}
+                </label>
                 <button
                   type="button"
                   disabled={loadingModels}
                   onClick={() => fetchLLMModels(undefined, false)}
-                  className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
                   {loadingModels
                     ? tr('載入中...', 'Loading...', '取得中...')
-                    : tr('從 Provider 載入清單', 'Fetch Models', 'モデル一覧を取得')}
+                    : tr('重新載入模型清單', 'Fetch Models', 'モデル一覧を取得')}
                 </button>
               </div>
               {(() => {
@@ -2225,6 +2230,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 type="password"
                 value={llm.api_key}
                 onChange={(e) => setLLM({ ...llm, api_key: e.target.value })}
+                onBlur={() => {
+                  if (llm.api_key.trim()) fetchLLMModels(undefined, true);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />
             </div>
@@ -2234,6 +2242,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 type="text"
                 value={llm.base_url}
                 onChange={(e) => setLLM({ ...llm, base_url: e.target.value })}
+                onBlur={() => {
+                  if (llm.base_url.trim()) fetchLLMModels(undefined, true);
+                }}
                 placeholder="e.g. http://ollama:11434/v1"
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
               />

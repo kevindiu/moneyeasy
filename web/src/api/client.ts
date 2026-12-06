@@ -131,10 +131,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  listEvents: (params: { status?: string; source?: string } = {}) => {
+  listEvents: (params: { status?: string; source?: string; q?: string } = {}) => {
     const qs = new URLSearchParams();
     if (params.status) qs.set('status', params.status);
     if (params.source) qs.set('source', params.source);
+    if (params.q) qs.set('q', params.q);
     const query = qs.toString();
     return request<RawEvent[]>(`/events${query ? `?${query}` : ''}`);
   },
@@ -148,9 +149,28 @@ export const api = {
       category_id: string;
       payment_method: string;
       occurred_at: string;
+      tags?: string[];
       note: string;
     },
   ) => request<{ event: RawEvent; transaction?: Transaction }>(`/events/${id}/record`, { method: 'POST', body: JSON.stringify(data) }),
+  retryEvent: (id: string) =>
+    request<{ event: RawEvent; transaction?: Transaction }>(`/events/${id}/retry`, { method: 'POST' }),
+  retryPendingEvents: () =>
+    request<{
+      total: number;
+      recorded: number;
+      reconciled: number;
+      skipped: number;
+      duplicate: number;
+      needs_review: number;
+    }>('/events/retry-pending', { method: 'POST' }),
+  dismissEvent: (id: string) =>
+    request<RawEvent>(`/events/${id}/dismiss`, { method: 'POST' }),
+  clearEvents: (statuses: string[]) =>
+    request<{ deleted_count: number }>('/events/clear', {
+      method: 'POST',
+      body: JSON.stringify({ statuses }),
+    }),
   deleteEvent: (id: string) => request<{ deleted: boolean }>(`/events/${id}`, { method: 'DELETE' }),
 
   simulatePush: (apiKey: string, payload: { app: string; title: string; body: string; text?: string }) =>

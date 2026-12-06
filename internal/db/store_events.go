@@ -16,6 +16,7 @@ import (
 type EventFilter struct {
 	Status string
 	Source string
+	Query  string
 	Limit  int
 	Offset int
 }
@@ -31,6 +32,11 @@ func (s *Store) ListRawEvents(ctx context.Context, f EventFilter) ([]domain.RawE
 	if f.Source != "" {
 		where = append(where, "source = ?")
 		args = append(args, f.Source)
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		needle := "%" + strings.ToLower(q) + "%"
+		where = append(where, "(LOWER(app_name) LIKE ? OR LOWER(raw_payload) LIKE ? OR LOWER(skip_reason) LIKE ?)")
+		args = append(args, needle, needle, needle)
 	}
 
 	limit := f.Limit
@@ -162,6 +168,27 @@ func (s *Store) DeleteRawEvent(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// DeleteRawEventsByStatuses bulk-deletes raw_events matching any of the provided statuses.
+// Transactions are untouched (raw_events references transactions, not vice versa).
+func (s *Store) DeleteRawEventsByStatuses(ctx context.Context, statuses []domain.RawEventStatus) (int64, error) {
+	if len(statuses) == 0 {
+		return 0, nil
+	}
+	placeholders := make([]string, len(statuses))
+	args := make([]any, len(statuses))
+	for i, st := range statuses {
+		placeholders[i] = "?"
+		args[i] = string(st)
+	}
+	query := fmt.Sprintf(`DELETE FROM raw_events WHERE status IN (%s)`, strings.Join(placeholders, ","))
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // FindRecentEventByHash finds an already processed event with the same hash within window.

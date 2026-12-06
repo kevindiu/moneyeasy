@@ -183,13 +183,6 @@ func (p *Pipeline) ProcessEmail(ctx context.Context, in EmailInput) (*PushResult
 }
 
 func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushResult, error) {
-	settings, err := p.store.GetAllSettings(ctx)
-	if err != nil {
-		return nil, err
-	}
-	loc := loadLocation(settings.General.Timezone)
-	receivedAt := parseFlexibleTime(in.ReceivedAtRaw, loc, time.Now().UTC())
-
 	ev := &domain.RawEvent{
 		Source:     in.Source,
 		AppName:    in.AppOrSender,
@@ -200,6 +193,20 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 	if err := p.store.CreateRawEvent(ctx, ev); err != nil {
 		return nil, err
 	}
+	return p.processExistingEvent(ctx, ev, in, false)
+}
+
+func (p *Pipeline) processExistingEvent(ctx context.Context, ev *domain.RawEvent, in incomingEvent, skipHardDedup bool) (*PushResult, error) {
+	settings, err := p.store.GetAllSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	loc := loadLocation(settings.General.Timezone)
+	fallbackTime := time.Now().UTC()
+	if !ev.CreatedAt.IsZero() {
+		fallbackTime = ev.CreatedAt
+	}
+	receivedAt := parseFlexibleTime(in.ReceivedAtRaw, loc, fallbackTime)
 
 	// 1. Hard dedup (identical payload or Message-ID within configured window)
 	pushWindow := time.Duration(maxInt(settings.Dedup.PushEmailWindowMinutes, 1)) * time.Minute
@@ -207,18 +214,20 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 	if hardWindow <= 0 {
 		hardWindow = pushWindow
 	}
-	if existing, err := p.store.FindRecentEventByHash(ctx, ev.ID, in.DedupHash, hardWindow); err == nil && existing != nil {
-		ev.Status = domain.EventStatusDuplicate
-		ev.SkipReason = "Duplicate raw payload of event " + existing.ID
-		ev.TransactionID = existing.TransactionID
-		_ = p.store.UpdateRawEvent(ctx, ev)
-		p.notify(notify.NotificationEvent{
-			Type:     notify.EventDuplicate,
-			Title:    "🔁 重覆通知已略過",
-			Message:  fmt.Sprintf("來源：%s\n內容：%s", appLabel(in.AppOrSender), truncate(in.CombinedText, 120)),
-			RawEvent: ev,
-		})
-		return &PushResult{Event: ev}, nil
+	if !skipHardDedup {
+		if existing, err := p.store.FindRecentEventByHash(ctx, ev.ID, in.DedupHash, hardWindow); err == nil && existing != nil {
+			ev.Status = domain.EventStatusDuplicate
+			ev.SkipReason = "Duplicate raw payload of event " + existing.ID
+			ev.TransactionID = existing.TransactionID
+			_ = p.store.UpdateRawEvent(ctx, ev)
+			p.notify(notify.NotificationEvent{
+				Type:     notify.EventDuplicate,
+				Title:    "🔁 重覆通知已略過",
+				Message:  fmt.Sprintf("來源：%s\n內容：%s", appLabel(in.AppOrSender), truncate(in.CombinedText, 120)),
+				RawEvent: ev,
+			})
+			return &PushResult{Event: ev}, nil
+		}
 	}
 
 	// 2. Email-specific sender whitelist / subject keyword filter
@@ -503,6 +512,180 @@ func (p *Pipeline) AutoRescueEvent(ctx context.Context, eventID string) (*domain
 		return nil, err
 	}
 	return res.Transaction, nil
+}
+
+// RetryBatchResult summarizes a batch retry of pending/needs_review events.
+type RetryBatchResult struct {
+	Total       int `json:"total"`
+	Recorded    int `json:"recorded"`
+	Reconciled  int `json:"reconciled"`
+	Skipped     int `json:"skipped"`
+	Duplicate   int `json:"duplicate"`
+	NeedsReview int `json:"needs_review"`
+}
+
+// RetryEvent re-runs the ingestion pipeline in-place on an existing non-recorded RawEvent
+// using the latest LLM settings, prompts, and rules.
+func (p *Pipeline) RetryEvent(ctx context.Context, eventID string) (*PushResult, error) {
+	ev, err := p.store.GetRawEvent(ctx, eventID)
+	if err != nil {
+		return nil, err
+	}
+	if (ev.Status == domain.EventStatusRecorded || ev.Status == domain.EventStatusReconciled) && ev.TransactionID != nil {
+		tx, err := p.store.GetTransaction(ctx, *ev.TransactionID)
+		if err == nil {
+			return &PushResult{Event: ev, Transaction: tx}, nil
+		}
+	}
+
+	in := reconstructIncomingEvent(ev)
+	ev.Status = domain.EventStatusPending
+	ev.SkipReason = ""
+	ev.LLMResultJSON = ""
+	ev.Confidence = 0
+	return p.processExistingEvent(ctx, ev, in, true)
+}
+
+// RetryPendingEvents retries up to 50 needs_review events using the latest LLM settings and rules.
+func (p *Pipeline) RetryPendingEvents(ctx context.Context) (*RetryBatchResult, error) {
+	events, err := p.store.ListRawEvents(ctx, db.EventFilter{
+		Status: string(domain.EventStatusNeedsReview),
+		Limit:  50,
+	})
+	if err != nil {
+		return nil, err
+	}
+	res := &RetryBatchResult{Total: len(events)}
+	for _, ev := range events {
+		out, err := p.RetryEvent(ctx, ev.ID)
+		if err != nil || out == nil || out.Event == nil {
+			res.NeedsReview++
+			continue
+		}
+		switch out.Event.Status {
+		case domain.EventStatusRecorded:
+			res.Recorded++
+		case domain.EventStatusReconciled:
+			res.Reconciled++
+		case domain.EventStatusSkipped:
+			res.Skipped++
+		case domain.EventStatusDuplicate:
+			res.Duplicate++
+		default:
+			res.NeedsReview++
+		}
+	}
+	return res, nil
+}
+
+// DismissEvent marks a non-recorded event as skipped so it clears the needs_review queue while preserving the audit record.
+func (p *Pipeline) DismissEvent(ctx context.Context, eventID string) (*domain.RawEvent, error) {
+	ev, err := p.store.GetRawEvent(ctx, eventID)
+	if err != nil {
+		return nil, err
+	}
+	if ev.Status == domain.EventStatusRecorded || ev.Status == domain.EventStatusReconciled {
+		return ev, nil
+	}
+	ev.Status = domain.EventStatusSkipped
+	ev.SkipReason = "已手動忽略 (Dismissed)"
+	if err := p.store.UpdateRawEvent(ctx, ev); err != nil {
+		return nil, err
+	}
+	return ev, nil
+}
+
+func reconstructIncomingEvent(ev *domain.RawEvent) incomingEvent {
+	raw := strings.TrimSpace(ev.RawPayload)
+	if ev.Source == "email" {
+		var em EmailInput
+		if strings.HasPrefix(raw, "{") && json.Unmarshal([]byte(raw), &em) == nil && (em.Body != "" || em.Text != "" || em.HTML != "" || em.Subject != "") {
+			body := strings.TrimSpace(em.Body)
+			if body == "" {
+				body = strings.TrimSpace(em.Text)
+			}
+			if body == "" && strings.TrimSpace(em.HTML) != "" {
+				body = stripHTMLTags(em.HTML)
+			}
+			from := strings.TrimSpace(em.From)
+			if from == "" {
+				from = ev.AppName
+			}
+			subj := strings.TrimSpace(em.Subject)
+			parts := make([]string, 0, 3)
+			if from != "" {
+				parts = append(parts, "From: "+from)
+			}
+			if subj != "" {
+				parts = append(parts, "Subject: "+subj)
+			}
+			if body != "" {
+				parts = append(parts, body)
+			}
+			return incomingEvent{
+				Source:         "email",
+				AppOrSender:    from,
+				TitleOrSubject: subj,
+				Body:           body,
+				CombinedText:   strings.TrimSpace(strings.Join(parts, "\n")),
+				RawPayload:     ev.RawPayload,
+				DedupHash:      ev.DedupHash,
+				ReceivedAtRaw:  em.ReceivedAt,
+				EmailSubject:   subj,
+			}
+		}
+		// Plain-text IMAP RawPayload format: "From: ...\nSubject: ...\nMessage-ID: ...\n\n<body>"
+		var subj string
+		for _, line := range strings.Split(raw, "\n") {
+			if strings.HasPrefix(strings.ToLower(line), "subject:") {
+				subj = strings.TrimSpace(line[len("subject:"):])
+				break
+			}
+		}
+		return incomingEvent{
+			Source:         "email",
+			AppOrSender:    ev.AppName,
+			TitleOrSubject: subj,
+			Body:           raw,
+			CombinedText:   raw,
+			RawPayload:     ev.RawPayload,
+			DedupHash:      ev.DedupHash,
+			EmailSubject:   subj,
+		}
+	}
+
+	var push PushInput
+	if strings.HasPrefix(raw, "{") && json.Unmarshal([]byte(raw), &push) == nil {
+		combined := buildCombinedText(push)
+		if combined != "" {
+			app := strings.TrimSpace(push.App)
+			if app == "" {
+				app = strings.TrimSpace(push.AppName)
+			}
+			if app == "" {
+				app = ev.AppName
+			}
+			return incomingEvent{
+				Source:         ev.Source,
+				AppOrSender:    app,
+				TitleOrSubject: push.Title,
+				Body:           push.Body,
+				CombinedText:   combined,
+				RawPayload:     ev.RawPayload,
+				DedupHash:      ev.DedupHash,
+				ReceivedAtRaw:  push.ReceivedAt,
+			}
+		}
+	}
+
+	return incomingEvent{
+		Source:       ev.Source,
+		AppOrSender:  ev.AppName,
+		Body:         raw,
+		CombinedText: raw,
+		RawPayload:   ev.RawPayload,
+		DedupHash:    ev.DedupHash,
+	}
 }
 
 // ForceRecordEvent rescues a skipped, duplicate, or needs_review RawEvent into a recorded Transaction.
