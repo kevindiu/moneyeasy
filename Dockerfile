@@ -1,5 +1,5 @@
 # Stage 1: Build React + Vite PWA (arch-independent, runs natively on build host)
-FROM --platform=$BUILDPLATFORM node:22-alpine AS web-builder
+FROM --platform=$BUILDPLATFORM node:25-alpine AS web-builder
 WORKDIR /app/web
 COPY web/package*.json ./
 RUN npm ci --no-audit --no-fund
