@@ -111,6 +111,10 @@ func (g *GeminiProvider) generate(ctx context.Context, systemPrompt, userPrompt 
 	if jsonMode {
 		genCfg["temperature"] = 0.1
 		genCfg["responseMimeType"] = "application/json"
+		// Disable thinking tokens on Gemini 2.5 Flash models for fast, low-token JSON extraction.
+		if strings.Contains(strings.ToLower(g.Model), "2.5-flash") {
+			genCfg["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
+		}
 	}
 
 	payload := map[string]any{

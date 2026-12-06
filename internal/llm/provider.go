@@ -37,7 +37,7 @@ Merchant & Branch Separation Rules (IMPORTANT):
   * "McDonald's #1234" -> "merchant": "McDonald's", "branch": "#1234"
   * "Apple.com/bill" (no branch) -> "merchant": "Apple", "branch": ""
 
-Return ONLY a valid JSON object matching this exact schema:
+Return ONLY a compact single-line JSON object (no markdown fences, no extra whitespace) matching this schema:
 {
   "is_expense": boolean (true if this is a recordable expense, refund, income, or transfer),
   "tx_type": string ("expense", "income", "refund", or "transfer"; default "expense"),
@@ -49,16 +49,16 @@ Return ONLY a valid JSON object matching this exact schema:
   "occurred_at": string (ISO-8601 / RFC3339 timestamp with timezone if known, otherwise empty string),
   "payment_method": string (best match from known payment methods or app name),
   "category_suggestion": string (one of the allowed categories),
-  "reason": string (brief explanation why it is or is not recordable)
+  "reason": string (empty string "" when is_expense=true and confidence>=0.7; otherwise a concise 3-8 word reason)
 }`
 
 const DefaultReportSystemPrompt = `你係一位簡潔貼地嘅個人理財助手，用繁體中文/廣東話寫 2 至 3 點消費總結同實用建議（總字數 120 字以內，唔好用 markdown 標題）。`
 
 const DefaultCSVCategorizeSystemPrompt = `You are a personal finance assistant. For each raw merchant string, classify it into one of the allowed categories: [{{categories}}].
-Always separate the normalized brand/chain name ("merchant") from any branch/store location/store number ("branch", empty string if none) — even when there is no space between them (e.g. "セブン-イレブン渋谷駅前店" -> merchant "セブン-イレブン", branch "渋谷駅前店"; "7-ELEVEN (MONG KOK)" -> merchant "7-Eleven", branch "Mong Kok"; "7仔 旺角店" -> merchant "7仔", branch "旺角店").
+Always separate the normalized brand/chain name ("merchant") from any branch/store location/store number ("branch") — even when there is no space between them (e.g. "セブン-イレブン渋谷駅前店" -> merchant "セブン-イレブン", branch "渋谷駅前店"; "7-ELEVEN (MONG KOK)" -> merchant "7-Eleven", branch "Mong Kok"; "7仔 旺角店" -> merchant "7仔", branch "旺角店").
 Never repeat the branch name inside "merchant".
-Return ONLY a valid JSON object mapping each exact input string to an object with "category", "merchant", and "branch", e.g.:
-{"7-Eleven 旺角店": {"category": "便利店", "merchant": "7-Eleven", "branch": "旺角店"}, "セブン-イレブン渋谷駅前店": {"category": "便利店", "merchant": "セブン-イレブン", "branch": "渋谷駅前店"}, "City Transit": {"category": "交通", "merchant": "City Transit", "branch": ""}}`
+Return ONLY compact single-line JSON (no markdown fences) mapping each exact input string to an object with "category", plus "merchant" and "branch" ONLY when normalized/present (omit "merchant" if unchanged, omit "branch" if none), e.g.:
+{"7-Eleven 旺角店":{"category":"便利店","merchant":"7-Eleven","branch":"旺角店"},"セブン-イレブン渋谷駅前店":{"category":"便利店","merchant":"セブン-イレブン","branch":"渋谷駅前店"},"City Transit":{"category":"交通"}}`
 
 const DefaultCSVDetectSystemPrompt = `You are a CSV schema detector for a personal finance app.
 Given the first few rows of a bank/card CSV, return ONLY valid JSON:
@@ -358,16 +358,75 @@ func BuildCSVCategorizePrompt(tmpl string, categories []string) string {
 	return out
 }
 
-// BuildUserPrompt formats the incoming event payload for the LLM.
+// BuildUserPrompt formats the incoming event payload for the LLM without duplicating Body/RawText.
 func BuildUserPrompt(req ExtractRequest) string {
 	recv := req.ReceivedAt
 	if recv.IsZero() {
 		recv = time.Now().UTC()
 	}
-	return fmt.Sprintf(
-		"Source: %s\nApp: %s\nReceivedAt: %s\nTitle: %s\nBody: %s\nRawText: %s",
-		req.Source, req.AppName, recv.Format(time.RFC3339), req.Title, req.Body, req.RawText,
-	)
+
+	var b strings.Builder
+	if src := strings.TrimSpace(req.Source); src != "" {
+		b.WriteString("Source: ")
+		b.WriteString(src)
+		b.WriteByte('\n')
+	}
+	if app := strings.TrimSpace(req.AppName); app != "" {
+		b.WriteString("App: ")
+		b.WriteString(app)
+		b.WriteByte('\n')
+	}
+	b.WriteString("ReceivedAt: ")
+	b.WriteString(recv.Format(time.RFC3339))
+
+	title := strings.TrimSpace(req.Title)
+	body := strings.TrimSpace(req.Body)
+	raw := strings.TrimSpace(req.RawText)
+
+	// Avoid sending both Body and RawText when RawText is just Title/Body combined.
+	rawHasExtra := raw != "" && !isRedundantRawText(raw, req.AppName, title, body)
+	if rawHasExtra && (title != "" || body != "") {
+		b.WriteString("\nText: ")
+		b.WriteString(raw)
+		return b.String()
+	}
+	if title != "" {
+		b.WriteString("\nTitle: ")
+		b.WriteString(title)
+	}
+	if body != "" {
+		b.WriteString("\nBody: ")
+		b.WriteString(body)
+	}
+	if title == "" && body == "" && raw != "" {
+		b.WriteString("\nText: ")
+		b.WriteString(raw)
+	}
+	return b.String()
+}
+
+func isRedundantRawText(raw, appName, title, body string) bool {
+	if raw == "" {
+		return true
+	}
+	if raw == body || raw == title {
+		return true
+	}
+	if title != "" && body != "" && raw == title+"\n"+body {
+		return true
+	}
+	// Email CombinedText format: "From: <app>\nSubject: <title>\n<body>"
+	parts := make([]string, 0, 3)
+	if a := strings.TrimSpace(appName); a != "" {
+		parts = append(parts, "From: "+a)
+	}
+	if title != "" {
+		parts = append(parts, "Subject: "+title)
+	}
+	if body != "" {
+		parts = append(parts, body)
+	}
+	return len(parts) > 0 && raw == strings.Join(parts, "\n")
 }
 
 // ParseJSONResult strips optional markdown code fences and parses ExtractResult JSON.
