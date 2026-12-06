@@ -7,7 +7,7 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Cross-compile Go binary (pure Go SQLite, CGO_ENABLED=0)
-FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
 ARG TARGETOS=linux
 ARG TARGETARCH
 ARG APP_VERSION=dev
