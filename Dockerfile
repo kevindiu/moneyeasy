@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -o /moneyeasy ./cmd/server
 
 # Stage 3: Minimal non-root runtime
-FROM alpine:3.21
+FROM alpine:3.24
 LABEL org.opencontainers.image.source="https://github.com/kevindiu/moneyeasy"
 RUN apk add --no-cache ca-certificates tzdata wget \
     && adduser -D -u 10001 appuser \
