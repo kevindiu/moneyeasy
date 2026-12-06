@@ -1,0 +1,102 @@
+name: Update Dependencies & Go Version
+
+on:
+  schedule:
+    # Every Monday at 02:00 UTC
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+    inputs:
+      update_go_version:
+        description: "Update Go version in go.mod and Dockerfile"
+        type: boolean
+        default: true
+      update_go_deps:
+        description: "Update Go module dependencies (go get -u ./...)"
+        type: boolean
+        default: true
+      update_npm_deps:
+        description: "Update frontend npm dependencies (npm update)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    name: Update & Verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Latest Stable Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+
+      - name: Update Go version in go.mod and Dockerfile
+        if: ${{ github.event_name == 'schedule' || inputs.update_go_version }}
+        run: |
+          LATEST_GO="$(go env GOVERSION | sed 's/^go//')"
+          LATEST_GO_MINOR="$(echo "${LATEST_GO}" | cut -d. -f1,2)"
+          echo "Latest stable Go: ${LATEST_GO} (minor: ${LATEST_GO_MINOR})"
+
+          CURRENT_GO="$(awk '/^go / {print $2; exit}' go.mod)"
+          echo "Current go.mod Go version: ${CURRENT_GO}"
+
+          if [ "${CURRENT_GO}" != "${LATEST_GO}" ]; then
+            go mod edit -go="${LATEST_GO}"
+          fi
+
+          sed -i -E "s|(golang:)[0-9]+\.[0-9]+(\.[0-9]+)?(-alpine)|\1${LATEST_GO_MINOR}\3|" Dockerfile
+
+      - name: Update Go module dependencies
+        if: ${{ github.event_name == 'schedule' || inputs.update_go_deps }}
+        run: |
+          go get -u ./...
+          go mod tidy
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install or update frontend dependencies
+        working-directory: web
+        run: |
+          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.update_npm_deps }}" = "true" ]; then
+            npm update --no-audit --no-fund
+          else
+            npm ci --no-audit --no-fund
+          fi
+
+      - name: Verify Go vet, tests, and frontend build
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+          npm --prefix web run build
+
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          commit-message: "chore(deps): update Go version and dependencies"
+          branch: chore/update-dependencies
+          delete-branch: true
+          title: "chore(deps): update Go version and dependencies"
+          body: |
+            Automated dependency & Go toolchain update.
+
+            ### Checks run in this workflow
+            - `go vet ./...`
+            - `go test -race -count=1 ./...`
+            - `npm --prefix web run build`
+
+            Please review the diff and merge if everything looks good.
+          labels: |
+            dependencies
