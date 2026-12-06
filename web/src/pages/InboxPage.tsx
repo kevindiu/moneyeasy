@@ -182,6 +182,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       amount?: number;
       currency?: string;
       merchant?: string;
+      branch?: string;
       payment_method?: string;
       occurred_at?: string;
       category_suggestion?: string;
@@ -202,6 +203,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       amount: parsed.amount || undefined,
       currency: parsed.currency || defaultCurrency,
       merchant: parsed.merchant || '',
+      branch: parsed.branch || '',
       category_id: matchedCat?.id || categories[0]?.id || '',
       payment_method: parsed.payment_method || ev.app_name || '',
       occurred_at: parsed.occurred_at || ev.created_at,

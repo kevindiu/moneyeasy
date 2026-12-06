@@ -16,6 +16,7 @@ export interface Transaction {
   amount: number;
   currency: string;
   merchant: string;
+  branch?: string;
   category_id: string;
   category_name?: string;
   category_icon?: string;
@@ -219,6 +220,7 @@ export interface CSVPreviewRow {
   date_raw: string;
   occurred_at: string;
   merchant: string;
+  branch?: string;
   amount: number;
   currency: string;
   payment_method: string;
@@ -328,6 +330,7 @@ export interface QuickParseResult {
   amount: number;
   currency: string;
   merchant: string;
+  branch?: string;
   category_id: string;
   payment_method: string;
   occurred_at: string;

@@ -232,10 +232,11 @@ func inQuietHours(t time.Time, startStr, endStr string) bool {
 }
 
 func renderNotificationTemplate(tmpl string, ev NotificationEvent, loc *time.Location) string {
-	merchant, amountStr, currency, catName, catIcon, pm, txType, source, occurred := "", "", "", "", "", "", "", "", ""
+	merchant, branch, amountStr, currency, catName, catIcon, pm, txType, source, occurred := "", "", "", "", "", "", "", "", "", ""
 	if ev.Transaction != nil {
 		tx := ev.Transaction
 		merchant = tx.Merchant
+		branch = tx.Branch
 		currency = tx.Currency
 		amountStr = domain.FormatAmount(tx.Amount, tx.Currency)
 		catName = tx.CategoryName
@@ -252,6 +253,7 @@ func renderNotificationTemplate(tmpl string, ev NotificationEvent, loc *time.Loc
 		"{{title}}", ev.Title,
 		"{{message}}", ev.Message,
 		"{{merchant}}", merchant,
+		"{{branch}}", branch,
 		"{{amount}}", amountStr,
 		"{{currency}}", currency,
 		"{{category}}", catName,

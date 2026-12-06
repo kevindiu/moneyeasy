@@ -104,6 +104,9 @@ func (s *Store) migrate() error {
 	if err := s.ensureColumn("transactions", "tags_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("transactions", "branch", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_transactions_tx_type ON transactions(tx_type);`); err != nil {
 		return fmt.Errorf("create tx_type index: %w", err)
 	}

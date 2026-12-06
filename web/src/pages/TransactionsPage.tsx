@@ -506,6 +506,11 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 text-sm font-semibold text-white truncate">
                             <span className="truncate">{tx.merchant || tx.category_name || tr('未命名', 'Untitled', '無題')}</span>
+                            {tx.branch && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-normal text-slate-300 truncate max-w-32 shrink-0">
+                                {tx.branch}
+                              </span>
+                            )}
                             {tx.tx_type && tx.tx_type !== 'expense' && (
                               <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${meta.badgeClass}`}>
                                 {meta.label}

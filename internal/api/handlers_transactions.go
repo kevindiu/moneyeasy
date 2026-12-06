@@ -16,6 +16,7 @@ type transactionReq struct {
 	Amount        float64  `json:"amount"`
 	Currency      string   `json:"currency"`
 	Merchant      string   `json:"merchant"`
+	Branch        string   `json:"branch"`
 	CategoryID    string   `json:"category_id"`
 	PaymentMethod string   `json:"payment_method"`
 	OccurredAt    string   `json:"occurred_at"`
@@ -84,6 +85,7 @@ func (s *Server) handleCreateTransaction(w http.ResponseWriter, r *http.Request)
 		Amount:        req.Amount,
 		Currency:      currency,
 		Merchant:      strings.TrimSpace(req.Merchant),
+		Branch:        strings.TrimSpace(req.Branch),
 		CategoryID:    strings.TrimSpace(req.CategoryID),
 		PaymentMethod: strings.TrimSpace(req.PaymentMethod),
 		OccurredAt:    parseDateTime(req.OccurredAt, general.Timezone, time.Now().UTC()),
@@ -126,6 +128,7 @@ func (s *Server) handleUpdateTransaction(w http.ResponseWriter, r *http.Request)
 		existing.Currency = strings.TrimSpace(req.Currency)
 	}
 	existing.Merchant = strings.TrimSpace(req.Merchant)
+	existing.Branch = strings.TrimSpace(req.Branch)
 	existing.CategoryID = strings.TrimSpace(req.CategoryID)
 	existing.PaymentMethod = strings.TrimSpace(req.PaymentMethod)
 	if strings.TrimSpace(req.OccurredAt) != "" {

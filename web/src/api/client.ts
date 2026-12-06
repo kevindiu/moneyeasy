@@ -98,6 +98,7 @@ export const api = {
     amount: number;
     currency: string;
     merchant: string;
+    branch?: string;
     category_id: string;
     payment_method: string;
     occurred_at: string;
@@ -111,6 +112,7 @@ export const api = {
       amount: number;
       currency: string;
       merchant: string;
+      branch?: string;
       category_id: string;
       payment_method: string;
       occurred_at: string;
@@ -146,6 +148,7 @@ export const api = {
       amount: number;
       currency: string;
       merchant: string;
+      branch?: string;
       category_id: string;
       payment_method: string;
       occurred_at: string;
@@ -233,6 +236,7 @@ export const api = {
       action: string;
       occurred_at: string;
       merchant: string;
+      branch?: string;
       amount: number;
       currency: string;
       payment_method: string;

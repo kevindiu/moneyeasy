@@ -208,6 +208,7 @@ export function App() {
     amount: number;
     currency: string;
     merchant: string;
+    branch: string;
     category_id: string;
     payment_method: string;
     occurred_at: string;

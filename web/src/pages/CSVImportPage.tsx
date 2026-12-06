@@ -69,6 +69,7 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
           action: actions[r.row_number] || r.suggested_action,
           occurred_at: r.occurred_at,
           merchant: r.merchant,
+          branch: r.branch || '',
           amount: r.amount,
           currency: r.currency,
           payment_method: r.payment_method,
@@ -317,6 +318,11 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
                         <span className="text-sm font-semibold text-white truncate">
                           {r.merchant || tr('(無商戶名)', '(No merchant)', '(店舗名なし)')}
                         </span>
+                        {r.branch && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-normal text-slate-300 truncate max-w-32 shrink-0">
+                            {r.branch}
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-slate-400 mt-0.5">
                         {r.date_raw || new Date(r.occurred_at).toLocaleDateString()}

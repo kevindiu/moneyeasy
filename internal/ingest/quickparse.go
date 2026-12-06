@@ -20,6 +20,7 @@ type QuickParseResult struct {
 	Amount        float64 `json:"amount"`
 	Currency      string  `json:"currency"`
 	Merchant      string  `json:"merchant"`
+	Branch        string  `json:"branch"`
 	CategoryID    string  `json:"category_id"`
 	PaymentMethod string  `json:"payment_method"`
 	OccurredAt    string  `json:"occurred_at"`
@@ -123,6 +124,7 @@ func (p *Pipeline) ParseNaturalText(ctx context.Context, text string) (*QuickPar
 				Amount:        res.Amount,
 				Currency:      currency,
 				Merchant:      merchant,
+				Branch:        strings.TrimSpace(res.Branch),
 				CategoryID:    catID,
 				PaymentMethod: pm,
 				OccurredAt:    occ.Format(time.RFC3339),
@@ -158,6 +160,7 @@ func (p *Pipeline) RecordNaturalText(ctx context.Context, text, source string) (
 		Amount:        parsed.Amount,
 		Currency:      parsed.Currency,
 		Merchant:      parsed.Merchant,
+		Branch:        strings.TrimSpace(parsed.Branch),
 		CategoryID:    parsed.CategoryID,
 		PaymentMethod: parsed.PaymentMethod,
 		OccurredAt:    occ,

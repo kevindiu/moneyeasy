@@ -57,6 +57,7 @@ type Transaction struct {
 	Amount        float64   `json:"amount"`
 	Currency      string    `json:"currency"`
 	Merchant      string    `json:"merchant"`
+	Branch        string    `json:"branch"`
 	CategoryID    string    `json:"category_id"`
 	CategoryName  string    `json:"category_name,omitempty"`
 	CategoryIcon  string    `json:"category_icon,omitempty"`

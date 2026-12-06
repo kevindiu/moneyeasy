@@ -31,7 +31,8 @@ Return ONLY a valid JSON object matching this exact schema:
   "confidence": number (0.0 to 1.0),
   "amount": number (positive numeric amount, 0 if not recordable),
   "currency": string (3-letter ISO code like "JPY", "HKD", "USD", "TWD"),
-  "merchant": string (store, payer, or payee name, empty if unknown),
+  "merchant": string (normalized brand, store, payer, or payee name WITHOUT branch/location suffix; e.g. "7-Eleven" instead of "7-Eleven Mong Kok", "セブン-イレブン" instead of "セブン-イレブン 渋谷店"; empty if unknown),
+  "branch": string (branch, store location, or outlet name if included in the merchant text, e.g. "旺角店", "渋谷店", "Central Branch"; empty string if none),
   "occurred_at": string (ISO-8601 / RFC3339 timestamp with timezone if known, otherwise empty string),
   "payment_method": string (best match from known payment methods or app name),
   "category_suggestion": string (one of the allowed categories),
@@ -40,9 +41,10 @@ Return ONLY a valid JSON object matching this exact schema:
 
 const DefaultReportSystemPrompt = `你係一位簡潔貼地嘅個人理財助手，用繁體中文/廣東話寫 2 至 3 點消費總結同實用建議（總字數 120 字以內，唔好用 markdown 標題）。`
 
-const DefaultCSVCategorizeSystemPrompt = `You are a personal finance assistant. Classify each merchant name into one of the allowed categories: [{{categories}}].
-Return ONLY a valid JSON object mapping each exact merchant string to the best category name from the allowed list, e.g.:
-{"Coffee Shop": "飲食", "City Transit": "交通"}`
+const DefaultCSVCategorizeSystemPrompt = `You are a personal finance assistant. For each raw merchant string, classify it into one of the allowed categories: [{{categories}}].
+If a raw merchant name includes a branch or store location (e.g. "7-Eleven Mong Kok", "セブン-イレブン 渋谷店", "Starbucks Central"), separate the normalized store/brand name into "merchant" and the branch/location into "branch" (empty string if none).
+Return ONLY a valid JSON object mapping each exact input string to an object with "category", "merchant", and "branch", e.g.:
+{"7-Eleven Mong Kok": {"category": "便利店", "merchant": "7-Eleven", "branch": "Mong Kok"}, "City Transit": {"category": "交通", "merchant": "City Transit", "branch": ""}}`
 
 const DefaultCSVDetectSystemPrompt = `You are a CSV schema detector for a personal finance app.
 Given the first few rows of a bank/card CSV, return ONLY valid JSON:
@@ -73,6 +75,7 @@ type ExtractResult struct {
 	Amount             float64 `json:"amount"`
 	Currency           string  `json:"currency"`
 	Merchant           string  `json:"merchant"`
+	Branch             string  `json:"branch"`
 	OccurredAt         string  `json:"occurred_at"`
 	PaymentMethod      string  `json:"payment_method"`
 	CategorySuggestion string  `json:"category_suggestion"`

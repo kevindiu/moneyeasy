@@ -131,8 +131,8 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 	}
 	if f.Query != "" {
 		q := "%" + strings.ToLower(strings.TrimSpace(f.Query)) + "%"
-		where = append(where, "(LOWER(t.merchant) LIKE ? OR LOWER(t.note) LIKE ? OR LOWER(t.payment_method) LIKE ? OR LOWER(COALESCE(t.tags_json, '[]')) LIKE ?)")
-		args = append(args, q, q, q, q)
+		where = append(where, "(LOWER(t.merchant) LIKE ? OR LOWER(COALESCE(t.branch, '')) LIKE ? OR LOWER(t.note) LIKE ? OR LOWER(t.payment_method) LIKE ? OR LOWER(COALESCE(t.tags_json, '[]')) LIKE ?)")
+		args = append(args, q, q, q, q, q)
 	}
 
 	limit := f.Limit
@@ -144,7 +144,7 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 	}
 
 	query := fmt.Sprintf(`
-		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
+		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, COALESCE(t.branch, ''), t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
 		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, COALESCE(t.tags_json, '[]'), t.note,
 		       t.created_at, t.updated_at
@@ -167,7 +167,7 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 		var recInt int
 		var tagsJSON string
 		if err := rows.Scan(
-			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
+			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.Branch, &t.CategoryID,
 			&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
 			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &tagsJSON, &t.Note,
 			&t.CreatedAt, &t.UpdatedAt,
@@ -184,7 +184,7 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 // ListTransactionsInRange returns all transactions with occurred_at in [start, end).
 func (s *Store) ListTransactionsInRange(ctx context.Context, start, end time.Time) ([]domain.Transaction, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
+		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, COALESCE(t.branch, ''), t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
 		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, COALESCE(t.tags_json, '[]'), t.note,
 		       t.created_at, t.updated_at
@@ -205,7 +205,7 @@ func (s *Store) ListTransactionsInRange(ctx context.Context, start, end time.Tim
 		var recInt int
 		var tagsJSON string
 		if err := rows.Scan(
-			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
+			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.Branch, &t.CategoryID,
 			&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
 			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &tagsJSON, &t.Note,
 			&t.CreatedAt, &t.UpdatedAt,
@@ -224,7 +224,7 @@ func (s *Store) GetTransaction(ctx context.Context, id string) (*domain.Transact
 	var recInt int
 	var tagsJSON string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
+		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, COALESCE(t.branch, ''), t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
 		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, COALESCE(t.tags_json, '[]'), t.note,
 		       t.created_at, t.updated_at
@@ -232,7 +232,7 @@ func (s *Store) GetTransaction(ctx context.Context, id string) (*domain.Transact
 		LEFT JOIN categories c ON t.category_id = c.id
 		WHERE t.id = ?`, id,
 	).Scan(
-		&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
+		&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.Branch, &t.CategoryID,
 		&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
 		&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &tagsJSON, &t.Note,
 		&t.CreatedAt, &t.UpdatedAt,
@@ -277,9 +277,9 @@ func (s *Store) CreateTransaction(ctx context.Context, t *domain.Transaction) er
 	tagsBytes, _ := json.Marshal(t.Tags)
 
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO transactions (id, tx_type, amount, currency, merchant, category_id, payment_method, occurred_at, source, is_reconciled, tags_json, note, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.TxType, t.Amount, strings.ToUpper(t.Currency), t.Merchant, t.CategoryID, t.PaymentMethod,
+		`INSERT INTO transactions (id, tx_type, amount, currency, merchant, branch, category_id, payment_method, occurred_at, source, is_reconciled, tags_json, note, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.TxType, t.Amount, strings.ToUpper(t.Currency), t.Merchant, strings.TrimSpace(t.Branch), t.CategoryID, t.PaymentMethod,
 		t.OccurredAt, t.Source, recInt, string(tagsBytes), t.Note, t.CreatedAt, t.UpdatedAt,
 	)
 	if err != nil {
@@ -303,10 +303,10 @@ func (s *Store) UpdateTransaction(ctx context.Context, t *domain.Transaction) er
 	tagsBytes, _ := json.Marshal(t.Tags)
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE transactions
-		 SET tx_type = ?, amount = ?, currency = ?, merchant = ?, category_id = ?, payment_method = ?,
+		 SET tx_type = ?, amount = ?, currency = ?, merchant = ?, branch = ?, category_id = ?, payment_method = ?,
 		     occurred_at = ?, is_reconciled = ?, tags_json = ?, note = ?, updated_at = ?
 		 WHERE id = ?`,
-		t.TxType, t.Amount, strings.ToUpper(t.Currency), t.Merchant, t.CategoryID, t.PaymentMethod,
+		t.TxType, t.Amount, strings.ToUpper(t.Currency), t.Merchant, strings.TrimSpace(t.Branch), t.CategoryID, t.PaymentMethod,
 		t.OccurredAt.UTC(), recInt, string(tagsBytes), t.Note, t.UpdatedAt, t.ID,
 	)
 	if err != nil {
@@ -357,7 +357,7 @@ func (s *Store) FindTransactionsInWindow(ctx context.Context, txType string, amo
 	end := centerTime.UTC().Add(window)
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, t.category_id,
+		SELECT t.id, COALESCE(t.tx_type, 'expense'), t.amount, t.currency, t.merchant, COALESCE(t.branch, ''), t.category_id,
 		       COALESCE(c.name, ''), COALESCE(c.icon, ''), COALESCE(c.color, ''),
 		       t.payment_method, t.occurred_at, t.source, t.is_reconciled, COALESCE(t.tags_json, '[]'), t.note, t.created_at, t.updated_at
 		FROM transactions t
@@ -377,7 +377,7 @@ func (s *Store) FindTransactionsInWindow(ctx context.Context, txType string, amo
 		var recInt int
 		var tagsJSON string
 		if err := rows.Scan(
-			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.CategoryID,
+			&t.ID, &t.TxType, &t.Amount, &t.Currency, &t.Merchant, &t.Branch, &t.CategoryID,
 			&t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
 			&t.PaymentMethod, &t.OccurredAt, &t.Source, &recInt, &tagsJSON, &t.Note, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {

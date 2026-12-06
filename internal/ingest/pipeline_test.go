@@ -357,3 +357,60 @@ func TestRuleActionMerchantRenameTagsAndTxType(t *testing.T) {
 		t.Fatalf("expected normalized merchant/tags/tx_type, got %+v", res.Transaction)
 	}
 }
+
+func TestBranchExtractionAndSearch(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	// Verify ParseJSONResult extracts merchant and branch cleanly
+	parsed, err := llm.ParseJSONResult(`{"is_expense":true,"tx_type":"expense","confidence":0.95,"amount":32,"currency":"HKD","merchant":"7-Eleven","branch":"旺角店","payment_method":"Octopus","category_suggestion":"便利店","reason":"store purchase"}`)
+	if err != nil {
+		t.Fatalf("ParseJSONResult error: %v", err)
+	}
+	if parsed.Merchant != "7-Eleven" || parsed.Branch != "旺角店" {
+		t.Fatalf("unexpected parsed merchant/branch: %+v", parsed)
+	}
+
+	p := NewPipeline(store, nil)
+	p.SetLLMFactory(func(_ domain.LLMSettings) (llm.Provider, error) {
+		return &mockLLM{res: parsed}, nil
+	})
+
+	r1, err := p.ProcessPush(ctx, PushInput{App: "Octopus", Body: "7-Eleven 旺角店 HKD 32"})
+	if err != nil || r1.Transaction == nil {
+		t.Fatalf("ProcessPush r1 error: %v", err)
+	}
+	if r1.Transaction.Merchant != "7-Eleven" || r1.Transaction.Branch != "旺角店" {
+		t.Fatalf("expected merchant=7-Eleven branch=旺角店, got %+v", r1.Transaction)
+	}
+
+	// Second branch of the same store should group under the same Merchant
+	p.SetLLMFactory(func(_ domain.LLMSettings) (llm.Provider, error) {
+		return &mockLLM{res: &llm.ExtractResult{
+			IsExpense:          true,
+			TxType:             domain.TxTypeExpense,
+			Confidence:         0.95,
+			Amount:             48,
+			Currency:           "HKD",
+			Merchant:           "7-Eleven",
+			Branch:             "中環店",
+			PaymentMethod:      "Octopus",
+			CategorySuggestion: "便利店",
+		}}, nil
+	})
+	r2, err := p.ProcessPush(ctx, PushInput{App: "Octopus", Body: "7-Eleven 中環店 HKD 48"})
+	if err != nil || r2.Transaction == nil {
+		t.Fatalf("ProcessPush r2 error: %v", err)
+	}
+
+	// Searching by normalized merchant finds both branches
+	byMerchant, err := store.ListTransactions(ctx, db.TransactionFilter{Query: "7-Eleven"})
+	if err != nil || len(byMerchant) != 2 {
+		t.Fatalf("expected 2 transactions for 7-Eleven, got %d (err=%v)", len(byMerchant), err)
+	}
+	// Searching by branch name finds the specific branch transaction
+	byBranch, err := store.ListTransactions(ctx, db.TransactionFilter{Query: "旺角店"})
+	if err != nil || len(byBranch) != 1 || byBranch[0].Branch != "旺角店" {
+		t.Fatalf("expected 1 transaction for 旺角店, got %+v (err=%v)", byBranch, err)
+	}
+}

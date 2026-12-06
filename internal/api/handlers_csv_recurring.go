@@ -171,7 +171,7 @@ func (s *Server) handleExportTransactionsCSV(w http.ResponseWriter, r *http.Requ
 	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
 
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"ID", "Type", "Date", "Merchant", "Amount", "Currency", "Category", "PaymentMethod", "Source", "Reconciled", "Tags", "Note"})
+	_ = cw.Write([]string{"ID", "Type", "Date", "Merchant", "Branch", "Amount", "Currency", "Category", "PaymentMethod", "Source", "Reconciled", "Tags", "Note"})
 	for _, t := range txs {
 		recStr := "false"
 		if t.IsReconciled {
@@ -182,6 +182,7 @@ func (s *Server) handleExportTransactionsCSV(w http.ResponseWriter, r *http.Requ
 			domain.NormalizeTxType(t.TxType),
 			t.OccurredAt.In(loc).Format("2006-01-02 15:04:05"),
 			sanitizeCSVCell(t.Merchant),
+			sanitizeCSVCell(t.Branch),
 			fmt.Sprintf("%.2f", t.Amount),
 			t.Currency,
 			sanitizeCSVCell(t.CategoryName),

@@ -51,6 +51,7 @@ type ForceRecordInput struct {
 	Amount        float64  `json:"amount"`
 	Currency      string   `json:"currency"`
 	Merchant      string   `json:"merchant"`
+	Branch        string   `json:"branch"`
 	CategoryID    string   `json:"category_id"`
 	PaymentMethod string   `json:"payment_method"`
 	OccurredAt    string   `json:"occurred_at"`
@@ -405,6 +406,7 @@ func (p *Pipeline) processExistingEvent(ctx context.Context, ev *domain.RawEvent
 		paymentMethod = in.AppOrSender
 	}
 	merchant := strings.TrimSpace(res.Merchant)
+	branch := strings.TrimSpace(res.Branch)
 	finalTxType := domain.NormalizeTxType(res.TxType)
 	var autoTags []string
 
@@ -431,6 +433,7 @@ func (p *Pipeline) processExistingEvent(ctx context.Context, ev *domain.RawEvent
 		Amount:        res.Amount,
 		Currency:      currency,
 		Merchant:      merchant,
+		Branch:        branch,
 		CategoryID:    categoryID,
 		PaymentMethod: paymentMethod,
 		OccurredAt:    occurredAt,
@@ -450,10 +453,20 @@ func (p *Pipeline) processExistingEvent(ctx context.Context, ev *domain.RawEvent
 	ev.TransactionID = &txID
 	_ = p.store.UpdateRawEvent(ctx, ev)
 
+	msgLines := []string{
+		fmt.Sprintf("分類：%s %s", tx.CategoryIcon, tx.CategoryName),
+	}
+	if tx.Branch != "" {
+		msgLines = append(msgLines, fmt.Sprintf("分店：%s", tx.Branch))
+	}
+	msgLines = append(msgLines,
+		fmt.Sprintf("付款：%s", tx.PaymentMethod),
+		fmt.Sprintf("時間：%s", tx.OccurredAt.In(loc).Format("2006-01-02 15:04")),
+	)
 	p.notify(notify.NotificationEvent{
 		Type:        notify.EventExpenseRecorded,
 		Title:       fmt.Sprintf("💸 已記帳 (%s)：%s %s %s", in.Source, tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
-		Message:     fmt.Sprintf("分類：%s %s\n付款：%s\n時間：%s", tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod, tx.OccurredAt.In(loc).Format("2006-01-02 15:04")),
+		Message:     strings.Join(msgLines, "\n"),
 		Transaction: tx,
 		RawEvent:    ev,
 	})
@@ -474,6 +487,7 @@ func (p *Pipeline) AutoRescueEvent(ctx context.Context, eventID string) (*domain
 	}
 	amount := parsed.Amount
 	merchant := parsed.Merchant
+	branch := parsed.Branch
 	txType := parsed.TxType
 	currency := parsed.Currency
 	paymentMethod := parsed.PaymentMethod
@@ -482,6 +496,9 @@ func (p *Pipeline) AutoRescueEvent(ctx context.Context, eventID string) (*domain
 			amount = nl.Amount
 			if merchant == "" {
 				merchant = nl.Merchant
+			}
+			if branch == "" {
+				branch = nl.Branch
 			}
 			if txType == "" {
 				txType = nl.TxType
@@ -504,6 +521,7 @@ func (p *Pipeline) AutoRescueEvent(ctx context.Context, eventID string) (*domain
 		Amount:        amount,
 		Currency:      currency,
 		Merchant:      merchant,
+		Branch:        branch,
 		CategoryID:    catID,
 		PaymentMethod: paymentMethod,
 		OccurredAt:    parsed.OccurredAt,
@@ -722,6 +740,7 @@ func (p *Pipeline) ForceRecordEvent(ctx context.Context, eventID string, in Forc
 		Amount:        in.Amount,
 		Currency:      currency,
 		Merchant:      strings.TrimSpace(in.Merchant),
+		Branch:        strings.TrimSpace(in.Branch),
 		CategoryID:    in.CategoryID,
 		PaymentMethod: strings.TrimSpace(in.PaymentMethod),
 		OccurredAt:    occurredAt,

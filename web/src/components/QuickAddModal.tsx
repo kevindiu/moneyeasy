@@ -10,6 +10,7 @@ export interface QuickAddInitialData {
   amount?: number;
   currency?: string;
   merchant?: string;
+  branch?: string;
   category_id?: string;
   payment_method?: string;
   occurred_at?: string;
@@ -32,6 +33,7 @@ interface QuickAddModalProps {
     amount: number;
     currency: string;
     merchant: string;
+    branch: string;
     category_id: string;
     payment_method: string;
     occurred_at: string;
@@ -67,6 +69,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState(defaultCurrency || 'USD');
   const [merchant, setMerchant] = useState('');
+  const [branch, setBranch] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('');
   const [occurredAt, setOccurredAt] = useState('');
@@ -90,6 +93,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     setAmount(initial?.amount && initial.amount > 0 ? String(initial.amount) : '');
     setCurrency(initial?.currency || defaultCurrency || 'USD');
     setMerchant(initial?.merchant || '');
+    setBranch(initial?.branch || '');
     setCategoryId(initial?.category_id || categories[0]?.id || '');
     setPaymentMethod(initial?.payment_method || paymentMethods[0] || '');
     setOccurredAt(toLocalDateTimeInput(initial?.occurred_at));
@@ -140,6 +144,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         amount: num,
         currency: currency.trim().toUpperCase() || defaultCurrency || 'USD',
         merchant: merchant.trim(),
+        branch: branch.trim(),
         category_id: categoryId,
         payment_method: paymentMethod.trim(),
         occurred_at: isoDate,
@@ -167,6 +172,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       if (res.amount > 0) setAmount(String(res.amount));
       if (res.currency) setCurrency(res.currency);
       if (res.merchant) setMerchant(res.merchant);
+      if (res.branch !== undefined) setBranch(res.branch);
       if (res.category_id) setCategoryId(res.category_id);
       if (res.payment_method) setPaymentMethod(res.payment_method);
       if (res.occurred_at) setOccurredAt(toLocalDateTimeInput(res.occurred_at));
@@ -308,16 +314,28 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             </div>
           </div>
 
-          {/* Merchant */}
-          <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1">{tr('商戶 / 項目', 'Merchant / Item', '店舗 / 項目')}</label>
-            <input
-              type="text"
-              placeholder={tr('例如：午餐 / 超市 / 薪金', 'e.g. Coffee / Groceries / Salary', '例：ランチ / スーパー / 給与')}
-              value={merchant}
-              onChange={(e) => setMerchant(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
-            />
+          {/* Merchant & Branch */}
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+            <div className="sm:col-span-3">
+              <label className="block text-xs font-medium text-slate-400 mb-1">{tr('商戶 / 項目', 'Merchant / Item', '店舗 / 項目')}</label>
+              <input
+                type="text"
+                placeholder={tr('例如：7-Eleven / 午餐 / 超市', 'e.g. 7-Eleven / Coffee / Groceries', '例：セブン-イレブン / ランチ')}
+                value={merchant}
+                onChange={(e) => setMerchant(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-400 mb-1">{tr('分店（選填）', 'Branch (optional)', '支店（任意）')}</label>
+              <input
+                type="text"
+                placeholder={tr('例如：旺角店', 'e.g. Central', '例：渋谷店')}
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
+              />
+            </div>
           </div>
 
           {/* Category Grid */}
@@ -532,6 +550,7 @@ export function txToInitial(tx: Transaction): QuickAddInitialData {
     amount: tx.amount,
     currency: tx.currency,
     merchant: tx.merchant,
+    branch: tx.branch || '',
     category_id: tx.category_id,
     payment_method: tx.payment_method,
     occurred_at: tx.occurred_at,

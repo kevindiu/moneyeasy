@@ -42,6 +42,7 @@ type PreviewRow struct {
 	DateRaw            string              `json:"date_raw"`
 	OccurredAt         time.Time           `json:"occurred_at"`
 	Merchant           string              `json:"merchant"`
+	Branch             string              `json:"branch,omitempty"`
 	Amount             float64             `json:"amount"`
 	Currency           string              `json:"currency"`
 	PaymentMethod      string              `json:"payment_method"`
@@ -81,6 +82,7 @@ type CommitRow struct {
 	Action               ActionType `json:"action"`
 	OccurredAt           time.Time  `json:"occurred_at"`
 	Merchant             string     `json:"merchant"`
+	Branch               string     `json:"branch,omitempty"`
 	Amount               float64    `json:"amount"`
 	Currency             string     `json:"currency"`
 	PaymentMethod        string     `json:"payment_method"`
@@ -308,8 +310,14 @@ func batchCategorizeRows(
 	}
 	sysPrompt := llm.BuildCSVCategorizePrompt(cfg.CSVCategorizeSystemPrompt, catNames)
 
+	type csvAIResult struct {
+		Category string `json:"category"`
+		Merchant string `json:"merchant"`
+		Branch   string `json:"branch"`
+	}
+
 	const chunkSize = 25
-	normalizedMapping := make(map[string]string, len(merchants))
+	normalizedMapping := make(map[string]csvAIResult, len(merchants))
 	var firstErr error
 
 	for start := 0; start < len(merchants); start += chunkSize {
@@ -319,7 +327,7 @@ func batchCategorizeRows(
 		}
 		chunk := merchants[start:end]
 		merchantsJSON, _ := json.Marshal(chunk)
-		userPrompt := "Classify these merchants:\n" + string(merchantsJSON)
+		userPrompt := "Classify these merchants and split branch names when present:\n" + string(merchantsJSON)
 
 		rawResp, err := provider.CompleteText(ctx, sysPrompt, userPrompt)
 		if err != nil {
@@ -335,18 +343,34 @@ func batchCategorizeRows(
 			cleaned = cleaned[s : e+1]
 		}
 
-		var mapping map[string]string
-		if err := json.Unmarshal([]byte(cleaned), &mapping); err != nil {
+		var rawMapping map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(cleaned), &rawMapping); err != nil {
 			log.Printf("csvimport: ai categorize batch [%d:%d] json parse error: %v", start, end, err)
 			if firstErr == nil {
 				firstErr = fmt.Errorf("AI 回傳格式無法解析為 JSON: %w", err)
 			}
 			continue
 		}
-		for k, v := range mapping {
+		for k, rawVal := range rawMapping {
 			nk := normalizeMerchantKey(k)
-			if nk != "" && strings.TrimSpace(v) != "" {
-				normalizedMapping[nk] = strings.TrimSpace(v)
+			if nk == "" {
+				continue
+			}
+			var legacyCat string
+			if err := json.Unmarshal(rawVal, &legacyCat); err == nil {
+				if strings.TrimSpace(legacyCat) != "" {
+					normalizedMapping[nk] = csvAIResult{Category: strings.TrimSpace(legacyCat)}
+				}
+				continue
+			}
+			var obj csvAIResult
+			if err := json.Unmarshal(rawVal, &obj); err == nil {
+				obj.Category = strings.TrimSpace(obj.Category)
+				obj.Merchant = strings.TrimSpace(obj.Merchant)
+				obj.Branch = strings.TrimSpace(obj.Branch)
+				if obj.Category != "" || obj.Merchant != "" || obj.Branch != "" {
+					normalizedMapping[nk] = obj
+				}
 			}
 		}
 	}
@@ -354,12 +378,26 @@ func batchCategorizeRows(
 	updated := 0
 	for _, idx := range indices {
 		nk := normalizeMerchantKey(rows[idx].Merchant)
-		suggested, ok := normalizedMapping[nk]
-		if !ok || suggested == "" {
+		item, ok := normalizedMapping[nk]
+		if !ok {
 			continue
 		}
-		if cid := findCategoryID(cats, suggested); cid != "" {
-			rows[idx].CategoryID = cid
+		rowChanged := false
+		if item.Category != "" {
+			if cid := findCategoryID(cats, item.Category); cid != "" {
+				rows[idx].CategoryID = cid
+				rowChanged = true
+			}
+		}
+		if item.Merchant != "" {
+			rows[idx].Merchant = item.Merchant
+			rows[idx].Branch = item.Branch
+			rowChanged = true
+		} else if item.Branch != "" {
+			rows[idx].Branch = item.Branch
+			rowChanged = true
+		}
+		if rowChanged {
 			updated++
 		}
 	}
@@ -410,6 +448,7 @@ func Commit(ctx context.Context, store *db.Store, dispatcher *notify.Dispatcher,
 				Amount:        row.Amount,
 				Currency:      row.Currency,
 				Merchant:      strings.TrimSpace(row.Merchant),
+				Branch:        strings.TrimSpace(row.Branch),
 				CategoryID:    row.CategoryID,
 				PaymentMethod: strings.TrimSpace(row.PaymentMethod),
 				OccurredAt:    row.OccurredAt,
