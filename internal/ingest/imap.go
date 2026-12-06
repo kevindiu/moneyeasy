@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/mail"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -101,9 +102,15 @@ func (p *IMAPPoller) TestConnection(ctx context.Context, cfg domain.EmailSetting
 
 // TestAccountConnection verifies IMAP TLS dial, login, and folder selection for a single IMAPAccount.
 func (p *IMAPPoller) TestAccountConnection(ctx context.Context, acc domain.IMAPAccount) error {
+	_, err := p.TestAccountConnectionWithFolders(ctx, acc)
+	return err
+}
+
+// TestAccountConnectionWithFolders verifies IMAP credentials and returns available mailbox folders via IMAP LIST.
+func (p *IMAPPoller) TestAccountConnectionWithFolders(ctx context.Context, acc domain.IMAPAccount) ([]string, error) {
 	eff := applyAccountEnvFallback(acc)
 	if eff.Host == "" || eff.Username == "" || eff.Password == "" {
-		return fmt.Errorf("IMAP host, username, and password are required")
+		return nil, fmt.Errorf("IMAP host, username, and password are required")
 	}
 	port := eff.Port
 	if port <= 0 {
@@ -116,35 +123,67 @@ func (p *IMAPPoller) TestAccountConnection(ctx context.Context, acc domain.IMAPA
 
 	client, err := dialIMAPTLS(ctx, eff.Host, port)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer client.Close()
 
 	if err := client.Login(eff.Username, eff.Password).Wait(); err != nil {
-		return fmt.Errorf("imap login: %w", err)
+		return nil, fmt.Errorf("imap login: %w", err)
+	}
+	var folders []string
+	if listData, listErr := client.List("", "*", nil).Collect(); listErr == nil {
+		seen := make(map[string]struct{}, len(listData))
+		for _, m := range listData {
+			name := strings.TrimSpace(m.Mailbox)
+			if name == "" {
+				continue
+			}
+			if _, ok := seen[name]; !ok {
+				seen[name] = struct{}{}
+				folders = append(folders, name)
+			}
+		}
+		sort.Strings(folders)
 	}
 	if _, err := client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
-		return fmt.Errorf("select %s: %w", folder, err)
+		return folders, fmt.Errorf("select %s: %w", folder, err)
 	}
 	_ = client.Logout().Wait()
-	return nil
+	return folders, nil
 }
 
 // SyncNow fetches new emails across all enabled IMAP accounts.
 func (p *IMAPPoller) SyncNow(ctx context.Context) (int, error) {
-	return p.syncAccounts(ctx, "")
+	return p.syncAccounts(ctx, "", 0)
+}
+
+// SyncNowWithDays backfills emails from the last sinceDays days across all enabled accounts.
+func (p *IMAPPoller) SyncNowWithDays(ctx context.Context, sinceDays int) (int, error) {
+	return p.syncAccounts(ctx, "", sinceDays)
 }
 
 // SyncAccount fetches new emails for a single specified IMAP account ID (even if background polling is disabled on it).
 func (p *IMAPPoller) SyncAccount(ctx context.Context, accountID string) (int, error) {
-	return p.syncAccounts(ctx, strings.TrimSpace(accountID))
+	return p.syncAccounts(ctx, strings.TrimSpace(accountID), 0)
 }
 
-func (p *IMAPPoller) syncAccounts(ctx context.Context, targetAccountID string) (int, error) {
+// SyncAccountWithDays backfills emails from the last sinceDays days for a single IMAP account ID.
+func (p *IMAPPoller) SyncAccountWithDays(ctx context.Context, accountID string, sinceDays int) (int, error) {
+	return p.syncAccounts(ctx, strings.TrimSpace(accountID), sinceDays)
+}
+
+func (p *IMAPPoller) syncAccounts(ctx context.Context, targetAccountID string, sinceDays int) (int, error) {
 	if !p.mu.TryLock() {
 		return 0, fmt.Errorf("IMAP sync already in progress")
 	}
 	defer p.mu.Unlock()
+
+	if sinceDays < 0 {
+		sinceDays = 0
+	}
+	if sinceDays > 90 {
+		sinceDays = 90
+	}
 
 	var cfg domain.EmailSettings
 	if err := p.store.GetSetting(ctx, "email", &cfg); err != nil {
@@ -158,6 +197,7 @@ func (p *IMAPPoller) syncAccounts(ctx context.Context, targetAccountID string) (
 	totalProcessed := 0
 	attempted := 0
 	var errs []string
+	statusUpdates := make(map[string]domain.IMAPAccount)
 
 	for i := range cfg.Accounts {
 		acc := cfg.Accounts[i]
@@ -170,8 +210,8 @@ func (p *IMAPPoller) syncAccounts(ctx context.Context, targetAccountID string) (
 		}
 
 		attempted++
-		n, updatedAcc, err := p.syncOneAccount(ctx, acc)
-		cfg.Accounts[i] = updatedAcc
+		n, updatedAcc, err := p.syncOneAccount(ctx, acc, cfg.SenderWhitelist, cfg.SubjectKeywords, sinceDays)
+		statusUpdates[updatedAcc.ID] = updatedAcc
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", updatedAcc.Name, err))
 		} else {
@@ -186,13 +226,29 @@ func (p *IMAPPoller) syncAccounts(ctx context.Context, targetAccountID string) (
 		return 0, fmt.Errorf("no enabled IMAP accounts")
 	}
 
-	// Mirror first account status to legacy top-level fields for backward compatibility
-	if len(cfg.Accounts) > 0 {
-		cfg.LastUID = cfg.Accounts[0].LastUID
-		cfg.LastSyncAt = cfg.Accounts[0].LastSyncAt
-		cfg.LastError = cfg.Accounts[0].LastError
+	// Re-read latest email settings before saving so concurrent Web UI edits are never clobbered.
+	var latest domain.EmailSettings
+	if err := p.store.GetSetting(ctx, "email", &latest); err == nil {
+		latest.NormalizeAccounts()
+		for i := range latest.Accounts {
+			if upd, ok := statusUpdates[latest.Accounts[i].ID]; ok {
+				if upd.LastUID > latest.Accounts[i].LastUID || (upd.UIDValidity != 0 && upd.UIDValidity != latest.Accounts[i].UIDValidity) {
+					latest.Accounts[i].LastUID = upd.LastUID
+				}
+				if upd.UIDValidity != 0 {
+					latest.Accounts[i].UIDValidity = upd.UIDValidity
+				}
+				latest.Accounts[i].LastSyncAt = upd.LastSyncAt
+				latest.Accounts[i].LastError = upd.LastError
+			}
+		}
+		if len(latest.Accounts) > 0 {
+			latest.LastUID = latest.Accounts[0].LastUID
+			latest.LastSyncAt = latest.Accounts[0].LastSyncAt
+			latest.LastError = latest.Accounts[0].LastError
+		}
+		_ = p.store.SaveSetting(ctx, "email", latest)
 	}
-	_ = p.store.SaveSetting(ctx, "email", cfg)
 
 	if len(errs) > 0 && len(errs) == attempted {
 		return totalProcessed, fmt.Errorf("%s", strings.Join(errs, "; "))
@@ -200,7 +256,7 @@ func (p *IMAPPoller) syncAccounts(ctx context.Context, targetAccountID string) (
 	return totalProcessed, nil
 }
 
-func (p *IMAPPoller) syncOneAccount(ctx context.Context, acc domain.IMAPAccount) (int, domain.IMAPAccount, error) {
+func (p *IMAPPoller) syncOneAccount(ctx context.Context, acc domain.IMAPAccount, globalWhitelist, globalKeywords []string, sinceDays int) (int, domain.IMAPAccount, error) {
 	now := time.Now().UTC()
 	eff := applyAccountEnvFallback(acc)
 	if eff.Host == "" || eff.Username == "" || eff.Password == "" {
@@ -250,7 +306,9 @@ func (p *IMAPPoller) syncOneAccount(ctx context.Context, acc domain.IMAPAccount)
 	}
 
 	var criteria imap.SearchCriteria
-	if lastUID > 0 {
+	if sinceDays > 0 {
+		criteria.Since = time.Now().AddDate(0, 0, -sinceDays)
+	} else if lastUID > 0 {
 		var uidSet imap.UIDSet
 		uidSet.AddRange(imap.UID(lastUID+1), 0)
 		criteria.UID = []imap.UIDSet{uidSet}
@@ -269,7 +327,7 @@ func (p *IMAPPoller) syncOneAccount(ctx context.Context, acc domain.IMAPAccount)
 	uids := searchData.AllUIDs()
 	filtered := make([]imap.UID, 0, len(uids))
 	for _, u := range uids {
-		if uint32(u) > lastUID {
+		if sinceDays > 0 || uint32(u) > lastUID {
 			filtered = append(filtered, u)
 		}
 	}
@@ -280,12 +338,64 @@ func (p *IMAPPoller) syncOneAccount(ctx context.Context, acc domain.IMAPAccount)
 		_ = client.Logout().Wait()
 		return 0, acc, nil
 	}
-	if len(filtered) > imapMaxBatchPerSync {
-		filtered = filtered[len(filtered)-imapMaxBatchPerSync:]
+	sort.Slice(filtered, func(i, j int) bool { return filtered[i] < filtered[j] })
+	maxBatch := imapMaxBatchPerSync
+	if sinceDays > 0 {
+		maxBatch = 60
+	}
+	if len(filtered) > maxBatch {
+		filtered = filtered[:maxBatch]
+	}
+
+	// Lightweight ENVELOPE pre-filter when sender whitelist or subject keywords are configured
+	effWhitelist := acc.SenderWhitelist
+	if len(effWhitelist) == 0 {
+		effWhitelist = globalWhitelist
+	}
+	effKeywords := acc.SubjectKeywords
+	if len(effKeywords) == 0 {
+		effKeywords = globalKeywords
+	}
+
+	maxUID := lastUID
+	toFetch := filtered
+	if len(effWhitelist) > 0 || len(effKeywords) > 0 {
+		var envSet imap.UIDSet
+		envSet.AddNum(filtered...)
+		if envMsgs, envErr := client.Fetch(envSet, &imap.FetchOptions{UID: true, Envelope: true}).Collect(); envErr == nil {
+			matched := make([]imap.UID, 0, len(envMsgs))
+			for _, em := range envMsgs {
+				fromStr := formatEnvelopeFrom(em.Envelope)
+				subjStr := ""
+				if em.Envelope != nil {
+					subjStr = em.Envelope.Subject
+				}
+				if skip, _ := checkEmailWhitelist(domain.EmailSettings{
+					SenderWhitelist: effWhitelist,
+					SubjectKeywords: effKeywords,
+				}, fromStr, subjStr); skip {
+					if uint32(em.UID) > maxUID {
+						maxUID = uint32(em.UID)
+					}
+					continue
+				}
+				matched = append(matched, em.UID)
+			}
+			sort.Slice(matched, func(i, j int) bool { return matched[i] < matched[j] })
+			toFetch = matched
+		}
+	}
+
+	if len(toFetch) == 0 {
+		acc.LastUID = maxUID
+		acc.LastSyncAt = &now
+		acc.LastError = ""
+		_ = client.Logout().Wait()
+		return 0, acc, nil
 	}
 
 	var fetchSet imap.UIDSet
-	fetchSet.AddNum(filtered...)
+	fetchSet.AddNum(toFetch...)
 	bodySection := &imap.FetchItemBodySection{Peek: true}
 	fetchOpts := &imap.FetchOptions{
 		UID:          true,
@@ -302,14 +412,18 @@ func (p *IMAPPoller) syncOneAccount(ctx context.Context, acc domain.IMAPAccount)
 	}
 	_ = client.Logout().Wait()
 
-	maxUID := lastUID
+	sort.Slice(msgs, func(i, j int) bool { return msgs[i].UID < msgs[j].UID })
 	processed := 0
+	hitErr := false
 	for _, msg := range msgs {
-		if uint32(msg.UID) > maxUID {
-			maxUID = uint32(msg.UID)
+		if ctx.Err() != nil {
+			break
 		}
 		rawBytes := msg.FindBodySection(bodySection)
 		if len(rawBytes) == 0 {
+			if !hitErr && uint32(msg.UID) > maxUID {
+				maxUID = uint32(msg.UID)
+			}
 			continue
 		}
 		emailIn := parseRawMIMEMessage(rawBytes, msg.InternalDate)
@@ -317,9 +431,13 @@ func (p *IMAPPoller) syncOneAccount(ctx context.Context, acc domain.IMAPAccount)
 		emailIn.SubjectKeywords = acc.SubjectKeywords
 		if _, err := p.pipeline.ProcessEmail(ctx, emailIn); err != nil {
 			log.Printf("imap[%s]: process uid %d error: %v", acc.Name, msg.UID, err)
+			hitErr = true
 			continue
 		}
 		processed++
+		if !hitErr && uint32(msg.UID) > maxUID {
+			maxUID = uint32(msg.UID)
+		}
 	}
 
 	acc.LastUID = maxUID
@@ -351,6 +469,33 @@ func applyAccountEnvFallback(acc domain.IMAPAccount) domain.IMAPAccount {
 		}
 	}
 	return acc
+}
+
+func formatEnvelopeFrom(env *imap.Envelope) string {
+	if env == nil || len(env.From) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, addr := range env.From {
+		email := addr.Addr()
+		if addr.Name != "" && email != "" {
+			parts = append(parts, addr.Name+" <"+email+">")
+		} else if email != "" {
+			parts = append(parts, email)
+		} else if addr.Name != "" {
+			parts = append(parts, addr.Name)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func containsDigit(s string) bool {
+	for _, r := range s {
+		if (r >= '0' && r <= '9') || (r >= '０' && r <= '９') {
+			return true
+		}
+	}
+	return false
 }
 
 func parseRawMIMEMessage(raw []byte, fallbackDate time.Time) EmailInput {
@@ -389,9 +534,14 @@ func parseRawMIMEMessage(raw []byte, fallbackDate time.Time) EmailInput {
 		msg.Header.Get("Content-Disposition"),
 		msg.Body,
 	)
-	body := plainBody
-	if strings.TrimSpace(body) == "" && strings.TrimSpace(htmlBody) != "" {
-		body = stripHTMLTags(htmlBody)
+	body := strings.TrimSpace(plainBody)
+	if strings.TrimSpace(htmlBody) != "" {
+		stripped := stripHTMLTags(htmlBody)
+		if body == "" ||
+			(!containsDigit(body) && containsDigit(stripped)) ||
+			(len([]rune(body)) < 120 && len([]rune(stripped)) > len([]rune(body))+20) {
+			body = stripped
+		}
 	}
 
 	return EmailInput{

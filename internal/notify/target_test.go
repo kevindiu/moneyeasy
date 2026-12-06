@@ -220,3 +220,16 @@ func TestDispatcherMinAmountQuietHoursAndTemplate(t *testing.T) {
 		t.Fatalf("expected templated expense notification, got %v", custom.sentTitles)
 	}
 }
+
+func TestBuildRFC822MultipartHTMLAndRFC2047(t *testing.T) {
+	msg := buildRFC822Message("noreply@example.com", []string{"user@example.com"}, "📊 MoneyEasy 月報", "總支出：120.50 USD\n<script>alert(1)</script>")
+	if !strings.Contains(msg, "multipart/alternative") {
+		t.Fatalf("expected multipart/alternative header, got:\n%s", msg)
+	}
+	if !strings.Contains(msg, "=?utf-8?b?") {
+		t.Fatalf("expected RFC 2047 encoded UTF-8 subject, got:\n%s", msg)
+	}
+	if !strings.Contains(msg, "text/html; charset=UTF-8") || !strings.Contains(msg, "&lt;script&gt;") {
+		t.Fatalf("expected escaped HTML card body, got:\n%s", msg)
+	}
+}

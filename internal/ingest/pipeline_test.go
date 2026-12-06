@@ -305,3 +305,55 @@ func TestBillingCycleDashboardAndBudgetConfig(t *testing.T) {
 		t.Fatalf("unexpected summary: %+v", summary)
 	}
 }
+
+func TestRecurringMonthlyDoesNotSkipFebruary(t *testing.T) {
+	jan31 := time.Date(2026, 1, 31, 9, 0, 0, 0, time.UTC)
+	next := computeNextRunDate(domain.RecurringRule{Frequency: "monthly", DayOfMonth: 28}, jan31)
+	if next != "2026-02-28" {
+		t.Fatalf("expected 2026-02-28 from Jan 31, got %s", next)
+	}
+}
+
+func TestRuleActionMerchantRenameTagsAndTxType(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	if err := store.CreateRule(ctx, &domain.Rule{
+		Name:      "Normalize Merchant",
+		Scope:     "all",
+		RuleType:  "categorize",
+		Pattern:   "SQ \\*CAFE",
+		MatchType: "regex",
+		Action: domain.RuleAction{
+			CategoryID: "cat_food",
+			Merchant:   "Corner Cafe",
+			Tags:       []string{"coffee", "daily"},
+			TxType:     domain.TxTypeRefund,
+		},
+		Priority: 10,
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("CreateRule: %v", err)
+	}
+
+	p := NewPipeline(store, nil)
+	p.SetLLMFactory(func(_ domain.LLMSettings) (llm.Provider, error) {
+		return &mockLLM{res: &llm.ExtractResult{
+			IsExpense:  true,
+			TxType:     domain.TxTypeExpense,
+			Confidence: 0.95,
+			Amount:     5.50,
+			Currency:   "USD",
+			Merchant:   "SQ *CAFE #0123",
+			OccurredAt: time.Now().UTC().Format(time.RFC3339),
+		}}, nil
+	})
+
+	res, err := p.ProcessPush(ctx, PushInput{App: "BankApp", Body: "SQ *CAFE #0123 5.50 USD"})
+	if err != nil || res.Transaction == nil {
+		t.Fatalf("ProcessPush error: %v", err)
+	}
+	if res.Transaction.Merchant != "Corner Cafe" || res.Transaction.TxType != domain.TxTypeRefund || len(res.Transaction.Tags) != 2 {
+		t.Fatalf("expected normalized merchant/tags/tx_type, got %+v", res.Transaction)
+	}
+}

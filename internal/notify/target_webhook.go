@@ -148,6 +148,7 @@ func (w *WebhookTarget) Meta() TargetMeta {
 		Fields: []FieldSpec{
 			{Key: "url", Label: "Webhook URL", Type: "url", Placeholder: "https://...", Required: true},
 			{Key: "secret", Label: "Secret Header (X-MoneyEasy-Secret)", Type: "password", Placeholder: "選填"},
+			{Key: "custom_headers", Label: "自訂 HTTP Headers（選填，每行 Key: Value）", Type: "textarea", Placeholder: "Authorization: Bearer ...\nX-Source: MoneyEasy"},
 			{Key: "payload_template", Label: "自訂 JSON 模板（選填，支援 {{title}} {{message}} {{type}}）", Type: "textarea", Placeholder: `{"title": {{title}}, "body": {{message}}}`},
 		},
 	}
@@ -186,6 +187,17 @@ func (w *WebhookTarget) Send(ctx context.Context, client *http.Client, cfg domai
 	if cfg.Secret != "" {
 		headers["X-MoneyEasy-Secret"] = cfg.Secret
 	}
+	if rawHeaders := strings.TrimSpace(cfg.Params["custom_headers"]); rawHeaders != "" {
+		for _, line := range strings.Split(rawHeaders, "\n") {
+			if idx := strings.IndexByte(line, ':'); idx > 0 {
+				k := strings.TrimSpace(line[:idx])
+				v := strings.TrimSpace(line[idx+1:])
+				if k != "" && !strings.ContainsAny(k+v, "\r\n") {
+					headers[k] = v
+				}
+			}
+		}
+	}
 	return postRaw(ctx, client, cfg.URL, "application/json", rawBody, headers)
 }
 
@@ -212,7 +224,7 @@ func postRaw(ctx context.Context, client *http.Client, url, contentType string, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return fmt.Errorf("webhook status %d: %s", resp.StatusCode, string(respBody))
 	}
 	return nil

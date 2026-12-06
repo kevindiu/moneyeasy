@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -30,7 +31,7 @@ func handleStoreErr(w http.ResponseWriter, err error) {
 }
 
 func decodeJSON(r *http.Request, dest any) error {
-	dec := json.NewDecoder(r.Body)
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
 	return dec.Decode(dest)
 }
 

@@ -153,6 +153,69 @@ func (s *Server) handleDeleteTransaction(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
+func (s *Server) handleBulkTransactions(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs        []string `json:"ids"`
+		Action     string   `json:"action"` // delete, set_category, add_tag
+		CategoryID string   `json:"category_id"`
+		Tag        string   `json:"tag"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "ids is required")
+		return
+	}
+	affected := 0
+	ctx := r.Context()
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "delete":
+		for _, id := range req.IDs {
+			if err := s.store.DeleteTransaction(ctx, strings.TrimSpace(id)); err == nil {
+				affected++
+			}
+		}
+	case "set_category":
+		catID := strings.TrimSpace(req.CategoryID)
+		if catID == "" {
+			writeError(w, http.StatusBadRequest, "category_id is required")
+			return
+		}
+		for _, id := range req.IDs {
+			tx, err := s.store.GetTransaction(ctx, strings.TrimSpace(id))
+			if err != nil {
+				continue
+			}
+			tx.CategoryID = catID
+			if err := s.store.UpdateTransaction(ctx, tx); err == nil {
+				affected++
+			}
+		}
+	case "add_tag":
+		tag := strings.TrimSpace(req.Tag)
+		if tag == "" {
+			writeError(w, http.StatusBadRequest, "tag is required")
+			return
+		}
+		for _, id := range req.IDs {
+			tx, err := s.store.GetTransaction(ctx, strings.TrimSpace(id))
+			if err != nil {
+				continue
+			}
+			tx.Tags = domain.NormalizeTags(append(tx.Tags, tag))
+			if err := s.store.UpdateTransaction(ctx, tx); err == nil {
+				affected++
+			}
+		}
+	default:
+		writeError(w, http.StatusBadRequest, "unsupported bulk action")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"affected": affected})
+}
+
 // --- Natural Language Quick Parse ---
 
 func (s *Server) handleParseQuickText(w http.ResponseWriter, r *http.Request) {

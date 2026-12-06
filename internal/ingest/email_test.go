@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,5 +127,26 @@ func TestPushAndEmailCrossSourceReconciliation(t *testing.T) {
 	}
 	if !updatedTx.IsReconciled {
 		t.Fatalf("expected existing push tx to be marked IsReconciled=true")
+	}
+}
+
+func TestParseRawMIMEStubPlainFallsBackToHTML(t *testing.T) {
+	raw := "From: alerts@bank.example.com\r\n" +
+		"Subject: Payment Receipt\r\n" +
+		"Message-ID: <html-fallback-1@bank.example.com>\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/alternative; boundary=\"bnd123\"\r\n" +
+		"\r\n" +
+		"--bnd123\r\n" +
+		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
+		"Please view this email in an HTML-compatible viewer.\r\n" +
+		"--bnd123\r\n" +
+		"Content-Type: text/html; charset=UTF-8\r\n\r\n" +
+		"<html><body><h1>Payment Confirmed</h1><p>You spent 42.80 USD at Corner Coffee Shop using Credit Card on 2026-12-06.</p></body></html>\r\n" +
+		"--bnd123--\r\n"
+
+	parsed := parseRawMIMEMessage([]byte(raw), time.Now())
+	if !strings.Contains(parsed.Body, "42.80 USD") || !strings.Contains(parsed.Body, "Corner Coffee Shop") {
+		t.Fatalf("expected HTML fallback content in Body, got: %q", parsed.Body)
 	}
 }

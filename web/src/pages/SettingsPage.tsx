@@ -32,7 +32,9 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { ReportCard } from '../components/ReportCard';
 import { LOCALE_OPTIONS, type Locale, useI18n } from '../i18n';
+import { copyText } from '../utils/clipboard';
 import type {
   AllSettings,
   CSVProfile,
@@ -201,6 +203,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     presetId: 'gmail',
   });
   const [accForm, setAccForm] = useState(emptyAccountForm);
+  const [imapFolders, setImapFolders] = useState<string[]>([]);
 
   // CSV Profiles
   const [csvProfiles, setCsvProfiles] = useState<CSVProfile[]>([]);
@@ -251,6 +254,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     match_type: 'contains' as 'contains' | 'exact' | 'regex',
     category_id: '',
     payment_method: '',
+    merchant: '',
+    tags: '',
+    tx_type: '' as '' | TxType,
     reason: '',
     priority: 50,
   });
@@ -700,8 +706,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setImapBusy(true);
     setBusyAccountId(acc.id || '__form__');
     try {
-      await api.testEmailIMAP(acc);
-      flash(tr('✅ IMAP 連線及登入成功！', '✅ IMAP connection succeeded!', '✅ IMAP接続に成功しました！'));
+      const res = await api.testEmailIMAP(acc);
+      if (res.folders && res.folders.length > 0) {
+        setImapFolders(res.folders);
+      }
+      flash(
+        tr(
+          `✅ IMAP 連線成功！${res.folders?.length ? `偵測到 ${res.folders.length} 個資料夾` : ''}`,
+          `✅ IMAP connected!${res.folders?.length ? ` Found ${res.folders.length} folders` : ''}`,
+          `✅ IMAP接続成功！${res.folders?.length ? `${res.folders.length} フォルダ検出` : ''}`,
+        ),
+      );
     } catch (err) {
       flash(`${tr('❌ IMAP 連線失敗：', '❌ IMAP connection failed: ', '❌ IMAP接続失敗: ')}${err instanceof Error ? err.message : 'unknown'}`);
     } finally {
@@ -710,17 +725,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
-  const syncIMAPNow = async (accountId?: string) => {
+  const syncIMAPNow = async (accountId?: string, sinceDays?: number) => {
     setImapBusy(true);
     setBusyAccountId(accountId || '__all__');
     try {
-      const res = await api.syncEmailNow(accountId);
+      const res = await api.syncEmailNow(accountId, sinceDays);
       onRefreshAll();
       flash(
         tr(
-          `✅ 同步完成，處理咗 ${res.processed} 封新 Email`,
-          `✅ Sync complete: processed ${res.processed} email(s)`,
-          `✅ 同期完了：${res.processed} 件のメールを処理しました`,
+          `✅ ${sinceDays ? `補拉最近 ${sinceDays} 天完成` : '同步完成'}，處理咗 ${res.processed} 封 Email`,
+          `✅ ${sinceDays ? `Backfill (${sinceDays}d)` : 'Sync'} complete: processed ${res.processed} email(s)`,
+          `✅ ${sinceDays ? `過去 ${sinceDays} 日間の再取得` : '同期'}完了：${res.processed} 件処理`,
         ),
       );
     } catch (err) {
@@ -789,6 +804,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       action: {
         category_id: newRule.category_id || undefined,
         payment_method: newRule.payment_method || undefined,
+        merchant: newRule.merchant.trim() || undefined,
+        tags: newRule.tags
+          ? newRule.tags.split(',').map((s) => s.trim()).filter(Boolean)
+          : undefined,
+        tx_type: newRule.tx_type || undefined,
         reason: newRule.reason || undefined,
       },
     };
@@ -821,6 +841,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       match_type: r.match_type,
       category_id: r.action?.category_id || '',
       payment_method: r.action?.payment_method || '',
+      merchant: r.action?.merchant || '',
+      tags: (r.action?.tags || []).join(', '),
+      tx_type: (r.action?.tx_type || '') as '' | TxType,
       reason: r.action?.reason || '',
       priority: r.priority || 50,
     });
@@ -1915,6 +1938,36 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               )}
             </div>
 
+            {newRule.rule_type === 'categorize' && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="text"
+                  placeholder={tr('商戶改名正規化（選填）', 'Normalize merchant name (optional)', '店舗名を正規化（任意）')}
+                  value={newRule.merchant}
+                  onChange={(e) => setNewRule({ ...newRule, merchant: e.target.value })}
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                />
+                <input
+                  type="text"
+                  placeholder={tr('自動標籤（逗號分隔，選填）', 'Auto tags (comma-separated)', '自動タグ（カンマ区切り）')}
+                  value={newRule.tags}
+                  onChange={(e) => setNewRule({ ...newRule, tags: e.target.value })}
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                />
+                <select
+                  value={newRule.tx_type}
+                  onChange={(e) => setNewRule({ ...newRule, tx_type: e.target.value as '' | TxType })}
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                >
+                  <option value="">{tr('不改交易類型 (預設)', 'Keep tx_type (default)', '種別を変更しない')}</option>
+                  <option value="expense">{t('tx.type.expense')}</option>
+                  <option value="income">{t('tx.type.income')}</option>
+                  <option value="refund">{t('tx.type.refund')}</option>
+                  <option value="transfer">{t('tx.type.transfer')}</option>
+                </select>
+              </div>
+            )}
+
             <div className="flex items-center gap-2">
               <button
                 type="submit"
@@ -2565,6 +2618,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     onChange={(e) => setAccForm({ ...accForm, folder: e.target.value })}
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
                   />
+                  {imapFolders.length > 0 && (
+                    <div className="flex flex-wrap gap-1 mt-1.5 max-h-20 overflow-y-auto">
+                      {imapFolders.map((f) => (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => setAccForm({ ...accForm, folder: f })}
+                          className={`px-2 py-0.5 rounded-lg text-[11px] border transition ${
+                            accForm.folder === f
+                              ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {f}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -2790,6 +2861,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         >
                           <RefreshCw className={`w-3 h-3 ${isBusy ? 'animate-spin' : ''}`} />
                           {isBusy ? tr('同步中', 'Syncing', '同期中') : tr('同步', 'Sync', '同期')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={imapBusy}
+                          onClick={() => syncIMAPNow(acc.id, 14)}
+                          title={tr('重新掃描最近 14 天電郵（自動去重）', 'Backfill last 14 days (deduped)', '過去14日間を再スキャン')}
+                          className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-emerald-300 text-xs font-medium disabled:opacity-50"
+                        >
+                          {tr('補拉14天', '14d', '14日')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={imapBusy}
+                          onClick={() => syncIMAPNow(acc.id, 30)}
+                          title={tr('重新掃描最近 30 天電郵（自動去重）', 'Backfill last 30 days (deduped)', '過去30日間を再スキャン')}
+                          className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-emerald-300 text-xs font-medium disabled:opacity-50"
+                        >
+                          {tr('30天', '30d', '30日')}
                         </button>
                         <button
                           type="button"
@@ -3527,12 +3616,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
 
           {reportPreview && (
-            <div className="p-4 rounded-2xl bg-slate-900 border border-emerald-500/30 space-y-2">
-              <div className="text-sm font-bold text-emerald-300">{reportPreview.title}</div>
-              <pre className="text-xs text-slate-200 whitespace-pre-wrap font-sans leading-relaxed">
-                {reportPreview.message}
-              </pre>
-            </div>
+            <ReportCard
+              report={reportPreview}
+              onCopied={() => flash(tr('✅ 已複製報告內容', '✅ Report copied', '✅ レポートをコピーしました'))}
+            />
           )}
         </div>
       )}
@@ -3852,7 +3939,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               />
               <button
                 onClick={() => {
-                  navigator.clipboard.writeText(pushEndpoint);
+                  copyText(pushEndpoint);
                   flash(tr('已複製 Endpoint URL', 'Copied Endpoint URL', 'Endpoint URL をコピーしました'));
                 }}
                 className="px-3 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs flex items-center gap-1"
@@ -3881,7 +3968,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </button>
               <button
                 onClick={() => {
-                  navigator.clipboard.writeText(settings.security.api_key);
+                  copyText(settings.security.api_key);
                   flash(tr('已複製 API Key', 'Copied API Key', 'APIキーをコピーしました'));
                 }}
                 className="px-3 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs flex items-center gap-1"

@@ -395,25 +395,38 @@ func (p *Pipeline) processEvent(ctx context.Context, in incomingEvent) (*PushRes
 	if paymentMethod == "" {
 		paymentMethod = in.AppOrSender
 	}
+	merchant := strings.TrimSpace(res.Merchant)
+	finalTxType := domain.NormalizeTxType(res.TxType)
+	var autoTags []string
 
-	if ruleCatID, rulePM, ok := EvaluateCategorizeRules(rules, in.Source, res.Merchant, in.CombinedText); ok {
-		if ruleCatID != "" {
-			categoryID = ruleCatID
+	if act, ok := EvaluateCategorizeRuleAction(rules, in.Source, merchant, in.CombinedText); ok {
+		if act.CategoryID != "" {
+			categoryID = act.CategoryID
 		}
-		if rulePM != "" {
-			paymentMethod = rulePM
+		if act.PaymentMethod != "" {
+			paymentMethod = act.PaymentMethod
+		}
+		if strings.TrimSpace(act.Merchant) != "" {
+			merchant = strings.TrimSpace(act.Merchant)
+		}
+		if strings.TrimSpace(act.TxType) != "" {
+			finalTxType = domain.NormalizeTxType(act.TxType)
+		}
+		if len(act.Tags) > 0 {
+			autoTags = append(autoTags, act.Tags...)
 		}
 	}
 
 	tx := &domain.Transaction{
-		TxType:        domain.NormalizeTxType(res.TxType),
+		TxType:        finalTxType,
 		Amount:        res.Amount,
 		Currency:      currency,
-		Merchant:      strings.TrimSpace(res.Merchant),
+		Merchant:      merchant,
 		CategoryID:    categoryID,
 		PaymentMethod: paymentMethod,
 		OccurredAt:    occurredAt,
 		Source:        in.Source,
+		Tags:          autoTags,
 		Note:          "",
 	}
 	if tx.Merchant == "" {

@@ -268,11 +268,13 @@ func matchesAnyType(val string, allowed []string) bool {
 }
 
 func parseAmount(raw string) (float64, bool) {
-	if raw == "" || raw == "-" {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "-" {
 		return 0, false
 	}
+	parenNegative := strings.HasPrefix(trimmed, "(") && strings.HasSuffix(trimmed, ")")
 	var b strings.Builder
-	for _, r := range raw {
+	for _, r := range trimmed {
 		switch {
 		case r >= '０' && r <= '９':
 			b.WriteRune('0' + (r - '０'))
@@ -289,6 +291,9 @@ func parseAmount(raw string) (float64, bool) {
 	v, err := strconv.ParseFloat(cleaned, 64)
 	if err != nil {
 		return 0, false
+	}
+	if parenNegative && v > 0 {
+		v = -v
 	}
 	return v, true
 }

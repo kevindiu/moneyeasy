@@ -75,18 +75,27 @@ func EvaluatePreFilters(rules []domain.Rule, scope, appName, text string) (skip 
 	return false, ""
 }
 
-// EvaluateCategorizeRules checks enabled categorize rules against merchant name or raw text.
-func EvaluateCategorizeRules(rules []domain.Rule, scope, merchant, rawText string) (categoryID, paymentMethod string, matched bool) {
+// EvaluateCategorizeRuleAction checks enabled categorize rules and returns the full RuleAction on first match.
+func EvaluateCategorizeRuleAction(rules []domain.Rule, scope, merchant, rawText string) (domain.RuleAction, bool) {
 	for _, r := range rules {
 		if !r.Enabled || !scopeMatches(r.Scope, scope) || r.RuleType != "categorize" {
 			continue
 		}
 		if (merchant != "" && MatchPattern(r.Pattern, r.MatchType, merchant)) ||
 			(rawText != "" && MatchPattern(r.Pattern, r.MatchType, rawText)) {
-			return r.Action.CategoryID, r.Action.PaymentMethod, true
+			return r.Action, true
 		}
 	}
-	return "", "", false
+	return domain.RuleAction{}, false
+}
+
+// EvaluateCategorizeRules checks enabled categorize rules against merchant name or raw text.
+func EvaluateCategorizeRules(rules []domain.Rule, scope, merchant, rawText string) (categoryID, paymentMethod string, matched bool) {
+	act, ok := EvaluateCategorizeRuleAction(rules, scope, merchant, rawText)
+	if !ok {
+		return "", "", false
+	}
+	return act.CategoryID, act.PaymentMethod, true
 }
 
 func ruleReason(r domain.Rule, fallback string) string {

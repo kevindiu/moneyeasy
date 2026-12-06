@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Download, RotateCcw, Search, SlidersHorizontal, Upload } from 'lucide-react';
+import { CheckCircle2, CheckSquare, Download, RotateCcw, Search, SlidersHorizontal, Square, Trash2, Upload } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type { Category, Transaction, TxType } from '../types';
@@ -13,6 +13,7 @@ interface TransactionsPageProps {
   initialCategoryId?: string;
   initialMonth?: string;
   onEditTx: (tx: Transaction) => void;
+  onRefresh?: () => void;
   onOpenCSVImport?: () => void;
 }
 
@@ -26,10 +27,16 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   initialCategoryId = '',
   initialMonth = '',
   onEditTx,
+  onRefresh,
   onOpenCSVImport,
 }) => {
   const { t, tr } = useI18n();
   const [txs, setTxs] = useState<Transaction[]>([]);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkCatId, setBulkCatId] = useState('');
+  const [bulkTag, setBulkTag] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -172,6 +179,21 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
             {tr(`${txs.length} 筆`, `${txs.length} items`, `${txs.length} 件`)} · {tr('淨支出', 'Net Spend', '純支出')} {formatMoney(netSpend, displayCurrency)}
             {incomeTotal > 0 ? ` · ${t('tx.type.income')} ${formatMoney(incomeTotal, displayCurrency)}` : ''}
           </span>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectMode((v) => !v);
+              setSelectedIds([]);
+            }}
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition ${
+              selectMode
+                ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+            }`}
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            {selectMode ? tr('完成多選', 'Done', '完了') : tr('多選', 'Select', '複数選択')}
+          </button>
           {onOpenCSVImport && (
             <button
               type="button"
@@ -300,6 +322,101 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
         )}
       </div>
 
+      {/* Bulk Action Bar */}
+      {selectMode && (
+        <div className="p-3 rounded-2xl bg-slate-900 border border-emerald-500/40 flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-semibold text-emerald-300">
+            {tr(`已選 ${selectedIds.length} 筆`, `${selectedIds.length} selected`, `${selectedIds.length} 件選択`)}
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              setSelectedIds(selectedIds.length === txs.length ? [] : txs.map((x) => x.id))
+            }
+            className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+          >
+            {selectedIds.length === txs.length ? tr('取消全選', 'Clear', '解除') : tr('全選', 'Select All', '全選択')}
+          </button>
+          <div className="flex items-center gap-1">
+            <select
+              value={bulkCatId}
+              onChange={(e) => setBulkCatId(e.target.value)}
+              className="px-2 py-1 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-200"
+            >
+              <option value="">{tr('批次改分類...', 'Set category...', 'カテゴリ変更...')}</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.icon} {c.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={bulkBusy || selectedIds.length === 0 || !bulkCatId}
+              onClick={async () => {
+                setBulkBusy(true);
+                try {
+                  await api.bulkTransactions({ ids: selectedIds, action: 'set_category', category_id: bulkCatId });
+                  setSelectedIds([]);
+                  onRefresh?.();
+                } finally {
+                  setBulkBusy(false);
+                }
+              }}
+              className="px-2.5 py-1 rounded-xl bg-emerald-500 text-slate-950 font-semibold disabled:opacity-40"
+            >
+              {tr('套用', 'Apply', '適用')}
+            </button>
+          </div>
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              placeholder={tr('批次加 #tag', 'Add #tag', 'タグ追加')}
+              value={bulkTag}
+              onChange={(e) => setBulkTag(e.target.value)}
+              className="w-28 px-2 py-1 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+            />
+            <button
+              type="button"
+              disabled={bulkBusy || selectedIds.length === 0 || !bulkTag.trim()}
+              onClick={async () => {
+                setBulkBusy(true);
+                try {
+                  await api.bulkTransactions({ ids: selectedIds, action: 'add_tag', tag: bulkTag.trim() });
+                  setBulkTag('');
+                  setSelectedIds([]);
+                  onRefresh?.();
+                } finally {
+                  setBulkBusy(false);
+                }
+              }}
+              className="px-2.5 py-1 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-300 font-semibold disabled:opacity-40"
+            >
+              {tr('加標籤', 'Tag', '追加')}
+            </button>
+          </div>
+          <button
+            type="button"
+            disabled={bulkBusy || selectedIds.length === 0}
+            onClick={async () => {
+              if (!confirm(tr(`確定刪除已選嘅 ${selectedIds.length} 筆交易？`, `Delete ${selectedIds.length} selected transactions?`, `選択した ${selectedIds.length} 件を削除しますか？`))) return;
+              setBulkBusy(true);
+              try {
+                await api.bulkTransactions({ ids: selectedIds, action: 'delete' });
+                setSelectedIds([]);
+                onRefresh?.();
+              } finally {
+                setBulkBusy(false);
+              }
+            }}
+            className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-red-500/15 text-red-300 border border-red-500/30 hover:bg-red-500/25 disabled:opacity-40"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {tr('刪除', 'Delete', '削除')}
+          </button>
+        </div>
+      )}
+
       {/* Filtered Summary Bar */}
       {!loading && (txs.length > 0 || hasFilters) && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-slate-900/80 border border-slate-800 text-xs">
@@ -360,13 +477,29 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
               <div className="divide-y divide-slate-800/80">
                 {group.items.map((tx) => {
                   const meta = getTxTypeMeta(tx.tx_type, t);
+                  const checked = selectedIds.includes(tx.id);
                   return (
                     <button
                       key={tx.id}
-                      onClick={() => onEditTx(tx)}
-                      className="w-full p-3.5 flex items-center justify-between text-left hover:bg-slate-800/40 transition"
+                      onClick={() => {
+                        if (selectMode) {
+                          setSelectedIds((prev) =>
+                            checked ? prev.filter((id) => id !== tx.id) : [...prev, tx.id],
+                          );
+                        } else {
+                          onEditTx(tx);
+                        }
+                      }}
+                      className={`w-full p-3.5 flex items-center justify-between text-left transition ${
+                        checked ? 'bg-emerald-500/10' : 'hover:bg-slate-800/40'
+                      }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
+                        {selectMode && (
+                          <span className={checked ? 'text-emerald-400' : 'text-slate-500'}>
+                            {checked ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
+                          </span>
+                        )}
                         <div className="w-10 h-10 rounded-xl bg-slate-800 flex items-center justify-center text-lg shrink-0">
                           {tx.category_icon || '📦'}
                         </div>

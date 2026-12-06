@@ -125,7 +125,8 @@ func computeNextRunDate(r domain.RecurringRule, from time.Time) string {
 	case "weekly":
 		return base.AddDate(0, 0, 7).Format("2006-01-02")
 	default: // monthly
-		nextMonth := base.AddDate(0, 1, 0)
+		// Advance to the 1st of the next month first to avoid Go AddDate overflow (e.g. Jan 31 -> Mar 3).
+		nextMonthFirst := time.Date(base.Year(), base.Month()+1, 1, 0, 0, 0, 0, loc)
 		day := r.DayOfMonth
 		if day < 1 && r.NextRunDate != "" {
 			if dt, err := time.Parse("2006-01-02", r.NextRunDate); err == nil {
@@ -138,6 +139,6 @@ func computeNextRunDate(r domain.RecurringRule, from time.Time) string {
 		if day > 28 {
 			day = 28
 		}
-		return time.Date(nextMonth.Year(), nextMonth.Month(), day, 0, 0, 0, 0, loc).Format("2006-01-02")
+		return time.Date(nextMonthFirst.Year(), nextMonthFirst.Month(), day, 0, 0, 0, 0, loc).Format("2006-01-02")
 	}
 }

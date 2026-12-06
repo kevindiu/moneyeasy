@@ -12,7 +12,7 @@ import {
   Sun,
   Wallet,
 } from 'lucide-react';
-import { api, setSavedPassword } from './api/client';
+import { api, setSavedPassword, setUnauthorizedHandler } from './api/client';
 import { QuickAddModal, type QuickAddInitialData, txToInitial } from './components/QuickAddModal';
 import { LOCALE_OPTIONS, type Locale, useI18n } from './i18n';
 import { DashboardPage } from './pages/DashboardPage';
@@ -133,6 +133,14 @@ export function App() {
     setCategories(cats);
     setSettings(sett);
     setNeedsReviewCount(reviewEvs.length);
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setSavedPassword('');
+      setNeedsLogin(true);
+    });
+    return () => setUnauthorizedHandler(null);
   }, []);
 
   useEffect(() => {
@@ -447,6 +455,7 @@ export function App() {
               initialCategoryId={txInitialCategoryId}
               initialMonth={txInitialMonth}
               onEditTx={openEditTx}
+              onRefresh={refreshAll}
               onOpenCSVImport={() => setTab('csv')}
             />
           )}

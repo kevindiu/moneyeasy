@@ -152,6 +152,7 @@ func (s *Server) handleSyncEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		AccountID string `json:"account_id"`
+		SinceDays int    `json:"since_days"`
 	}
 	_ = decodeJSON(r, &req)
 
@@ -160,9 +161,17 @@ func (s *Server) handleSyncEmail(w http.ResponseWriter, r *http.Request) {
 		err   error
 	)
 	if strings.TrimSpace(req.AccountID) != "" {
-		count, err = s.imapPoller.SyncAccount(r.Context(), req.AccountID)
+		if req.SinceDays > 0 {
+			count, err = s.imapPoller.SyncAccountWithDays(r.Context(), req.AccountID, req.SinceDays)
+		} else {
+			count, err = s.imapPoller.SyncAccount(r.Context(), req.AccountID)
+		}
 	} else {
-		count, err = s.imapPoller.SyncNow(r.Context())
+		if req.SinceDays > 0 {
+			count, err = s.imapPoller.SyncNowWithDays(r.Context(), req.SinceDays)
+		} else {
+			count, err = s.imapPoller.SyncNow(r.Context())
+		}
 	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -207,11 +216,12 @@ func (s *Server) handleTestEmailIMAP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := s.imapPoller.TestAccountConnection(r.Context(), acc); err != nil {
+	folders, err := s.imapPoller.TestAccountConnectionWithFolders(r.Context(), acc)
+	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "folders": folders})
 }
 
 func bytesTrimSpace(b []byte) []byte {

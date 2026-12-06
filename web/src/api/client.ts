@@ -33,6 +33,12 @@ export function setSavedPassword(pw: string) {
   }
 }
 
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  unauthorizedHandler = fn;
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (!headers.has('Content-Type') && init.body && typeof init.body === 'string') {
@@ -45,6 +51,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   const res = await fetch(`/api/v1${path}`, { ...init, headers });
   if (!res.ok) {
+    if (res.status === 401 && path !== '/auth/verify' && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
     let msg = `HTTP ${res.status}`;
     try {
       const data = await res.json();
@@ -111,6 +120,16 @@ export const api = {
     },
   ) => request<Transaction>(`/transactions/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteTransaction: (id: string) => request<{ deleted: boolean }>(`/transactions/${id}`, { method: 'DELETE' }),
+  bulkTransactions: (payload: {
+    ids: string[];
+    action: 'delete' | 'set_category' | 'add_tag';
+    category_id?: string;
+    tag?: string;
+  }) =>
+    request<{ affected: number }>('/transactions/bulk', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   listEvents: (params: { status?: string; source?: string } = {}) => {
     const qs = new URLSearchParams();
@@ -146,13 +165,19 @@ export const api = {
       headers: { 'X-API-Key': apiKey },
       body: JSON.stringify(payload),
     }),
-  syncEmailNow: (accountId?: string) =>
+  syncEmailNow: (accountId?: string, sinceDays?: number) =>
     request<{ processed: number }>('/ingest/email/sync', {
       method: 'POST',
-      body: JSON.stringify(accountId ? { account_id: accountId } : {}),
+      body: JSON.stringify({
+        ...(accountId ? { account_id: accountId } : {}),
+        ...(sinceDays && sinceDays > 0 ? { since_days: sinceDays } : {}),
+      }),
     }),
   testEmailIMAP: (cfg: Partial<IMAPAccount> | EmailSettings) =>
-    request<{ ok: boolean }>('/ingest/email/test', { method: 'POST', body: JSON.stringify(cfg) }),
+    request<{ ok: boolean; folders?: string[] }>('/ingest/email/test', {
+      method: 'POST',
+      body: JSON.stringify(cfg),
+    }),
 
   listCSVProfiles: () => request<CSVProfile[]>('/csv/profiles'),
   createCSVProfile: (data: Partial<CSVProfile>) =>

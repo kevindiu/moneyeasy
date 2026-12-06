@@ -7,7 +7,7 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Cross-compile Go binary (pure Go SQLite, CGO_ENABLED=0)
-FROM --platform=$BUILDPLATFORM golang:alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS go-builder
 ARG TARGETOS=linux
 ARG TARGETARCH
 ARG APP_VERSION=dev
@@ -23,10 +23,13 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -ldflags="-s -w -X github.com/kevindiu/moneyeasy/internal/version.Version=${APP_VERSION} -X github.com/kevindiu/moneyeasy/internal/version.Commit=${GIT_COMMIT} -X github.com/kevindiu/moneyeasy/internal/version.BuildDate=${BUILD_DATE}" \
     -o /moneyeasy ./cmd/server
 
-# Stage 3: Minimal runtime
+# Stage 3: Minimal non-root runtime
 FROM alpine:3.21
 LABEL org.opencontainers.image.source="https://github.com/kevindiu/moneyeasy"
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata wget \
+    && adduser -D -u 10001 appuser \
+    && mkdir -p /data \
+    && chown -R appuser:appuser /data
 WORKDIR /app
 COPY --from=go-builder /moneyeasy /app/moneyeasy
 COPY --from=web-builder /app/web/dist /app/web/dist
@@ -37,5 +40,9 @@ ENV PORT=8080 \
 
 VOLUME ["/data"]
 EXPOSE 8080
+USER appuser
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:8080/api/v1/health || exit 1
 
 CMD ["/app/moneyeasy"]

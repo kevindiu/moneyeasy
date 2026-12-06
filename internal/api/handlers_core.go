@@ -2,14 +2,17 @@ package api
 
 import (
 	"crypto/subtle"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
 	"github.com/kevindiu/moneyeasy/internal/db"
 	"github.com/kevindiu/moneyeasy/internal/ingest"
 	"github.com/kevindiu/moneyeasy/internal/notify"
 	"github.com/kevindiu/moneyeasy/internal/report"
 	"github.com/kevindiu/moneyeasy/internal/version"
-	"net/http"
-	"strings"
-	"time"
 )
 
 type Server struct {
@@ -20,15 +23,42 @@ type Server struct {
 	reportScheduler    *report.Scheduler
 	recurringScheduler *ingest.RecurringScheduler
 	appPassword        string
+	authMu             sync.Mutex
+	authAttempts       map[string][]time.Time
 }
 
 func NewServer(store *db.Store, pipeline *ingest.Pipeline, dispatcher *notify.Dispatcher, appPassword string) *Server {
 	return &Server{
-		store:       store,
-		pipeline:    pipeline,
-		dispatcher:  dispatcher,
-		appPassword: strings.TrimSpace(appPassword),
+		store:        store,
+		pipeline:     pipeline,
+		dispatcher:   dispatcher,
+		appPassword:  strings.TrimSpace(appPassword),
+		authAttempts: make(map[string][]time.Time),
 	}
+}
+
+func (s *Server) allowAuthAttempt(r *http.Request) bool {
+	ip := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(ip); err == nil {
+		ip = host
+	}
+	now := time.Now()
+	cutoff := now.Add(-1 * time.Minute)
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	prev := s.authAttempts[ip]
+	kept := prev[:0]
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= 15 {
+		s.authAttempts[ip] = kept
+		return false
+	}
+	s.authAttempts[ip] = append(kept, now)
+	return true
 }
 
 func (s *Server) SetIMAPPoller(p *ingest.IMAPPoller) {
@@ -65,6 +95,10 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuthVerify(w http.ResponseWriter, r *http.Request) {
 	if s.appPassword == "" {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	if !s.allowAuthAttempt(r) {
+		writeError(w, http.StatusTooManyRequests, "too many attempts, please wait a minute")
 		return
 	}
 	var body struct {

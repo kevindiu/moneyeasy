@@ -182,6 +182,7 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 	}
 
 	unmatchedNewIndices := make([]int, 0)
+	claimedTxIDs := make(map[string]bool)
 
 	for _, r := range parsed {
 		resp.Summary.Total++
@@ -207,31 +208,43 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 		}
 
 		matchedRuleCat := false
-		if ruleCat, rulePM, ok := ingest.EvaluateCategorizeRules(rules, "all", r.Merchant, r.RawLine); ok {
-			if ruleCat != "" {
-				pr.CategoryID = ruleCat
+		if act, ok := ingest.EvaluateCategorizeRuleAction(rules, "all", r.Merchant, r.RawLine); ok {
+			if act.CategoryID != "" {
+				pr.CategoryID = act.CategoryID
 				matchedRuleCat = true
 			}
-			if rulePM != "" {
-				pr.PaymentMethod = rulePM
+			if act.PaymentMethod != "" {
+				pr.PaymentMethod = act.PaymentMethod
+			}
+			if strings.TrimSpace(act.Merchant) != "" {
+				pr.Merchant = strings.TrimSpace(act.Merchant)
 			}
 		}
 
 		candidates, err := store.FindTransactionsInWindow(ctx, domain.TxTypeExpense, r.Amount, r.Currency, r.OccurredAt, window)
 		if err == nil && len(candidates) > 0 {
-			best := pickBestMatch(candidates, r, loc)
-			pr.MatchedTransaction = &best
-			if isStrongMatch(best, r, loc) {
-				pr.Status = StatusReconciled
-				pr.SuggestedAction = ActionReconcile
-				resp.Summary.Reconciled++
-			} else {
-				pr.Status = StatusPossibleDuplicate
-				pr.SuggestedAction = ActionReconcile
-				resp.Summary.PossibleDuplicate++
+			unclaimed := make([]domain.Transaction, 0, len(candidates))
+			for _, c := range candidates {
+				if !claimedTxIDs[c.ID] {
+					unclaimed = append(unclaimed, c)
+				}
 			}
-			resp.Rows = append(resp.Rows, pr)
-			continue
+			if len(unclaimed) > 0 {
+				best := pickBestMatch(unclaimed, r, loc)
+				claimedTxIDs[best.ID] = true
+				pr.MatchedTransaction = &best
+				if isStrongMatch(best, r, loc) {
+					pr.Status = StatusReconciled
+					pr.SuggestedAction = ActionReconcile
+					resp.Summary.Reconciled++
+				} else {
+					pr.Status = StatusPossibleDuplicate
+					pr.SuggestedAction = ActionReconcile
+					resp.Summary.PossibleDuplicate++
+				}
+				resp.Rows = append(resp.Rows, pr)
+				continue
+			}
 		}
 
 		pr.Status = StatusNew
@@ -348,7 +361,12 @@ func Commit(ctx context.Context, store *db.Store, dispatcher *notify.Dispatcher,
 				res.SkippedCount++
 				continue
 			}
+			if existing, err := store.FindRecentEventByHash(ctx, "", hash, 365*24*time.Hour); err == nil && existing != nil {
+				res.SkippedCount++
+				continue
+			}
 			tx := &domain.Transaction{
+				TxType:        domain.TxTypeExpense,
 				Amount:        row.Amount,
 				Currency:      row.Currency,
 				Merchant:      strings.TrimSpace(row.Merchant),

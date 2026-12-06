@@ -51,6 +51,9 @@ export interface RawEvent {
 export interface RuleAction {
   category_id?: string;
   payment_method?: string;
+  merchant?: string;
+  tags?: string[];
+  tx_type?: TxType;
   reason?: string;
 }
 
@@ -310,6 +313,7 @@ export interface ReportData {
   daily_average?: number;
   projected_spend?: number;
   monthly_budget?: number;
+  top_categories?: CategorySpend[];
   top_transactions?: Transaction[];
   payment_methods?: Array<{ payment_method: string; total_amount: number; count: number }>;
   top_tags?: Array<{ tag: string; total_amount: number; count: number }>;

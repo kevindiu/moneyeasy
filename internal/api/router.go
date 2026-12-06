@@ -78,6 +78,7 @@ func (s *Server) Router(staticDir string) http.Handler {
 			ui.Get("/transactions", s.handleListTransactions)
 			ui.Get("/transactions/export", s.handleExportTransactionsCSV)
 			ui.Post("/transactions", s.handleCreateTransaction)
+			ui.Post("/transactions/bulk", s.handleBulkTransactions)
 			ui.Put("/transactions/{id}", s.handleUpdateTransaction)
 			ui.Delete("/transactions/{id}", s.handleDeleteTransaction)
 			ui.Post("/parse/text", s.handleParseQuickText)

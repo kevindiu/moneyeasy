@@ -142,9 +142,12 @@ type RawEvent struct {
 
 // RuleAction defines what happens when a rule matches.
 type RuleAction struct {
-	CategoryID    string `json:"category_id,omitempty"`
-	PaymentMethod string `json:"payment_method,omitempty"`
-	Reason        string `json:"reason,omitempty"`
+	CategoryID    string   `json:"category_id,omitempty"`
+	PaymentMethod string   `json:"payment_method,omitempty"`
+	Merchant      string   `json:"merchant,omitempty"` // optional merchant rename/normalization
+	Tags          []string `json:"tags,omitempty"`     // optional auto-applied tags
+	TxType        string   `json:"tx_type,omitempty"`  // optional tx_type override (expense/income/refund/transfer)
+	Reason        string   `json:"reason,omitempty"`
 }
 
 // Rule represents a configurable filter or auto-categorization rule.

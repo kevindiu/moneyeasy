@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"html"
+	"mime"
 	"net"
 	"net/http"
 	"net/smtp"
@@ -99,6 +101,11 @@ func (e *EmailTarget) Send(ctx context.Context, _ *http.Client, cfg domain.Chann
 		return fmt.Errorf("smtp dial %s: %w", addr, err)
 	}
 	defer conn.Close()
+	deadline := time.Now().Add(20 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = conn.SetDeadline(deadline)
 
 	c, err := smtp.NewClient(conn, host)
 	if err != nil {
@@ -140,14 +147,62 @@ func (e *EmailTarget) Send(ctx context.Context, _ *http.Client, cfg domain.Chann
 	return c.Quit()
 }
 
+func sanitizeHeaderVal(s string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(strings.TrimSpace(s))
+}
+
 func buildRFC822Message(from string, to []string, subject, body string) string {
+	cleanTo := make([]string, 0, len(to))
+	for _, r := range to {
+		if c := sanitizeHeaderVal(r); c != "" {
+			cleanTo = append(cleanTo, c)
+		}
+	}
+	cleanSubj := sanitizeHeaderVal(subject)
+	encodedSubject := mime.BEncoding.Encode("utf-8", cleanSubj)
+	boundary := "MoneyEasyAltBoundary9f8e7d6c"
+
+	htmlBody := buildEmailHTML(cleanSubj, body)
+
 	var b strings.Builder
-	b.WriteString("From: " + from + "\r\n")
-	b.WriteString("To: " + strings.Join(to, ", ") + "\r\n")
-	b.WriteString("Subject: " + subject + "\r\n")
+	b.WriteString("From: " + sanitizeHeaderVal(from) + "\r\n")
+	b.WriteString("To: " + strings.Join(cleanTo, ", ") + "\r\n")
+	b.WriteString("Subject: " + encodedSubject + "\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+	b.WriteString("Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n")
 	b.WriteString("\r\n")
+	b.WriteString("--" + boundary + "\r\n")
+	b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
 	b.WriteString(body)
+	b.WriteString("\r\n--" + boundary + "\r\n")
+	b.WriteString("Content-Type: text/html; charset=UTF-8\r\n\r\n")
+	b.WriteString(htmlBody)
+	b.WriteString("\r\n--" + boundary + "--\r\n")
 	return b.String()
+}
+
+func buildEmailHTML(title, body string) string {
+	escapedTitle := html.EscapeString(title)
+	lines := strings.Split(body, "\n")
+	var content strings.Builder
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			content.WriteString(`<div style="height:10px;"></div>`)
+		} else {
+			content.WriteString(`<div style="margin:3px 0;line-height:1.6;">` + html.EscapeString(line) + `</div>`)
+		}
+	}
+	return fmt.Sprintf(`<!doctype html>
+<html>
+<body style="margin:0;padding:20px;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;box-shadow:0 4px 12px rgba(15,23,42,0.06);">
+    <div style="background:#0f172a;padding:16px 20px;border-bottom:3px solid #10b981;">
+      <div style="font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:#34d399;font-weight:700;">MoneyEasy</div>
+      <div style="font-size:16px;font-weight:700;color:#ffffff;margin-top:4px;">%s</div>
+    </div>
+    <div style="padding:18px 20px;font-size:14px;color:#1e293b;">%s</div>
+  </div>
+</body>
+</html>`, escapedTitle, content.String())
 }

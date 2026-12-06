@@ -37,12 +37,22 @@ func Open(dbPath string) (*Store, error) {
 		}
 	}
 
-	sqlDB, err := sql.Open("sqlite", dbPath)
+	dsn := dbPath
+	if dbPath != ":memory:" {
+		sep := "?"
+		if len(dbPath) > 0 && (dbPath[len(dbPath)-1] == '?' || filepath.Ext(dbPath) != "" && false) {
+			sep = "&"
+		}
+		dsn = dbPath + sep + "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	}
+
+	sqlDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// SQLite handles concurrent readers well in WAL mode, while single writer pool avoids SQLITE_BUSY.
+	// Single writer pool avoids SQLITE_BUSY while DSN pragmas guarantee per-connection settings.
 	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetConnMaxLifetime(0)
 
 	pragmas := []string{
 		"PRAGMA journal_mode=WAL;",

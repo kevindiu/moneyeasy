@@ -281,6 +281,16 @@ func (s *Server) handleUpdateRecurring(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rule.ID = chi.URLParam(r, "id")
+	if rule.LastRunDate == "" {
+		if existingRules, err := s.store.ListRecurringRules(r.Context()); err == nil {
+			for _, ex := range existingRules {
+				if ex.ID == rule.ID {
+					rule.LastRunDate = ex.LastRunDate
+					break
+				}
+			}
+		}
+	}
 	if err := s.store.UpdateRecurringRule(r.Context(), &rule); err != nil {
 		handleStoreErr(w, err)
 		return
