@@ -272,7 +272,7 @@ func TestQuickParseAndReportEndpoints(t *testing.T) {
 	if recPrev.Code != http.StatusOK {
 		t.Fatalf("expected 200 on reports/preview, got %d: %s", recPrev.Code, recPrev.Body.String())
 	}
-	if !strings.Contains(recPrev.Body.String(), "MoneyEasy 日報") {
+	if !strings.Contains(recPrev.Body.String(), "📅 日報") {
 		t.Fatalf("expected daily report preview title, got %s", recPrev.Body.String())
 	}
 

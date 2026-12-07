@@ -52,7 +52,7 @@ Return ONLY a compact single-line JSON object (no markdown fences, no extra whit
   "reason": string (empty string "" when is_expense=true and confidence>=0.7; otherwise a concise 3-8 word reason)
 }`
 
-const DefaultReportSystemPrompt = `你係一位簡潔貼地嘅個人理財助手，用繁體中文/廣東話寫 2 至 3 點消費總結同實用建議（總字數 120 字以內，唔好用 markdown 標題）。`
+const DefaultReportSystemPrompt = `你係一位簡潔貼地嘅個人理財助手，用繁體中文／廣東話寫 2 至 3 點消費總結同實用建議（每點用「• 」開頭，總字數 120 字以內，唔好用任何 Markdown 符號例如 **、# 或反引號）。`
 
 const DefaultCSVCategorizeSystemPrompt = `You are a personal finance assistant. For each raw merchant string, classify it into one of the allowed categories: [{{categories}}].
 Always separate the normalized brand/chain name ("merchant") from any branch/store location/store number ("branch") — even when there is no space between them (e.g. "セブン-イレブン渋谷駅前店" -> merchant "セブン-イレブン", branch "渋谷駅前店"; "7-ELEVEN (MONG KOK)" -> merchant "7-Eleven", branch "Mong Kok"; "7仔 旺角店" -> merchant "7仔", branch "旺角店").

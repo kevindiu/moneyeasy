@@ -14,7 +14,7 @@ import (
 )
 
 // DefaultReportTemplate is the default editable template for daily/weekly/monthly report messages.
-const DefaultReportTemplate = `💰 總支出：{{total_amount}} {{currency}} ({{transaction_count}} 筆)
+const DefaultReportTemplate = `💰 總支出：{{total_amount}} {{currency}}（共 {{transaction_count}} 筆）
 {{budget_line}}
 {{pace_line}}
 {{income_line}}
@@ -156,8 +156,8 @@ func GenerateWithOptions(ctx context.Context, store *db.Store, llmFactory LLMFac
 		dur := end.Sub(start)
 		prevStart = start.Add(-dur)
 		prevEnd = start
-		label = fmt.Sprintf("%s ~ %s", fromT.Format("2006-01-02"), toT.Format("2006-01-02"))
-		titlePrefix = "📊 MoneyEasy 自訂報告"
+		label = fmt.Sprintf("%s – %s", fromT.Format("2006-01-02"), toT.Format("2006-01-02"))
+		titlePrefix = "📊 自訂報告"
 		totalCycleDays = int(math.Round(dur.Hours() / 24))
 	} else {
 		start, end, prevStart, prevEnd, label, titlePrefix, totalCycleDays = periodBounds(period, localNow, billingStartDay)
@@ -383,7 +383,7 @@ func GenerateWithOptions(ctx context.Context, store *db.Store, llmFactory LLMFac
 		}
 	}
 
-	data.Title, data.Message = formatReportText(titlePrefix, data, settings.Reports.Template)
+	data.Title, data.Message = formatReportText(titlePrefix, data, loc, settings.Reports.Template)
 	return data, nil
 }
 
@@ -437,15 +437,15 @@ func periodBounds(period string, localNow time.Time, billingStartDay int) (start
 		prevStart = todayStart.AddDate(0, 0, -1)
 		prevEnd = todayStart
 		label = todayStart.Format("2006-01-02")
-		titlePrefix = "📅 MoneyEasy 日報"
+		titlePrefix = "📅 日報"
 		totalCycleDays = 1
 	case "weekly":
 		end = todayStart.AddDate(0, 0, 1)
 		start = todayStart.AddDate(0, 0, -6)
 		prevEnd = start
 		prevStart = start.AddDate(0, 0, -7)
-		label = fmt.Sprintf("%s ~ %s", start.Format("01/02"), todayStart.Format("01/02"))
-		titlePrefix = "📆 MoneyEasy 週報"
+		label = fmt.Sprintf("%s – %s", start.Format("01/02"), todayStart.Format("01/02"))
+		titlePrefix = "📆 週報"
 		totalCycleDays = 7
 	default: // monthly
 		if billingStartDay > 1 {
@@ -455,7 +455,7 @@ func periodBounds(period string, localNow time.Time, billingStartDay int) (start
 				start = end.AddDate(0, -1, 0)
 				prevStart = start.AddDate(0, -1, 0)
 				prevEnd = start
-				label = fmt.Sprintf("%s ~ %s", start.Format("2006/01/02"), end.AddDate(0, 0, -1).Format("01/02"))
+				label = fmt.Sprintf("%s – %s", start.Format("2006/01/02"), end.AddDate(0, 0, -1).Format("01/02"))
 				totalCycleDays = int(math.Round(end.Sub(start).Hours() / 24))
 			} else {
 				var cycleStart time.Time
@@ -469,10 +469,10 @@ func periodBounds(period string, localNow time.Time, billingStartDay int) (start
 				end = todayStart.AddDate(0, 0, 1)
 				prevStart = cycleStart.AddDate(0, -1, 0)
 				prevEnd = cycleStart
-				label = fmt.Sprintf("%s ~ %s (本週期至今)", start.Format("2006/01/02"), todayStart.Format("01/02"))
+				label = fmt.Sprintf("%s – %s（本週期至今）", start.Format("2006/01/02"), todayStart.Format("01/02"))
 				totalCycleDays = int(math.Round(cycleEnd.Sub(cycleStart).Hours() / 24))
 			}
-			titlePrefix = "📊 MoneyEasy 月報"
+			titlePrefix = "📊 月報"
 			return start, end, prevStart, prevEnd, label, titlePrefix, totalCycleDays
 		}
 
@@ -490,10 +490,10 @@ func periodBounds(period string, localNow time.Time, billingStartDay int) (start
 			cycleEnd := start.AddDate(0, 1, 0)
 			prevStart = start.AddDate(0, -1, 0)
 			prevEnd = start
-			label = start.Format("2006-01") + " (本月至今)"
+			label = start.Format("2006-01") + "（本月至今）"
 			totalCycleDays = int(math.Round(cycleEnd.Sub(start).Hours() / 24))
 		}
-		titlePrefix = "📊 MoneyEasy 月報"
+		titlePrefix = "📊 月報"
 	}
 	return start, end, prevStart, prevEnd, label, titlePrefix, totalCycleDays
 }
@@ -523,29 +523,55 @@ func formatSignedAmount(amount float64, currency string) string {
 	return "-" + domain.FormatAmount(-amount, currency)
 }
 
-func formatReportText(titlePrefix string, d *ReportData, templateOverride string) (string, string) {
-	title := fmt.Sprintf("%s (%s)", titlePrefix, d.Label)
+func prevPeriodLabel(period string) string {
+	switch strings.ToLower(period) {
+	case "daily":
+		return "昨日"
+	case "weekly":
+		return "上週"
+	case "monthly":
+		return "上月"
+	default:
+		return "上期"
+	}
+}
+
+func formatReportText(titlePrefix string, d *ReportData, loc *time.Location, templateOverride string) (string, string) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	title := fmt.Sprintf("%s｜%s", titlePrefix, d.Label)
 
 	budgetLine := ""
 	if d.Period == "monthly" && d.MonthlyBudget > 0 {
 		pct := (d.TotalAmount / d.MonthlyBudget) * 100
-		icon := "🎯"
 		if pct >= 100 {
-			icon = "🚨"
-		} else if pct >= 80 {
-			icon = "⚠️"
+			over := d.TotalAmount - d.MonthlyBudget
+			budgetLine = fmt.Sprintf("🚨 本月預算：%s %.0f%%（已超支 %s %s，上限 %s %s）",
+				renderProgressBar(pct, 10), pct,
+				domain.FormatAmount(over, d.Currency), d.Currency,
+				domain.FormatAmount(d.MonthlyBudget, d.Currency), d.Currency)
+		} else {
+			icon := "🎯"
+			if pct >= 80 {
+				icon = "⚠️"
+			}
+			budgetLine = fmt.Sprintf("%s 本月預算：%s %.0f%%（已用 %s / %s %s）",
+				icon, renderProgressBar(pct, 10), pct,
+				domain.FormatAmount(d.TotalAmount, d.Currency),
+				domain.FormatAmount(d.MonthlyBudget, d.Currency), d.Currency)
 		}
-		budgetLine = fmt.Sprintf("%s 全月預算：%s %.0f%% (%s / %s %s)",
-			icon, renderProgressBar(pct, 10), pct,
-			domain.FormatAmount(d.TotalAmount, d.Currency),
-			domain.FormatAmount(d.MonthlyBudget, d.Currency), d.Currency)
 	}
 
 	paceLine := ""
 	if d.Period != "daily" && d.TotalAmount > 0 {
 		paceLine = fmt.Sprintf("⏱️ 日均支出：%s %s", domain.FormatAmount(d.DailyAverage, d.Currency), d.Currency)
 		if d.ProjectedSpend > 0 {
-			paceLine += fmt.Sprintf(" · 預計全期：%s %s", domain.FormatAmount(d.ProjectedSpend, d.Currency), d.Currency)
+			projLabel := "推算全期"
+			if d.Period == "monthly" {
+				projLabel = "推算全月"
+			}
+			paceLine += fmt.Sprintf(" · %s：%s %s", projLabel, domain.FormatAmount(d.ProjectedSpend, d.Currency), d.Currency)
 		}
 	}
 
@@ -556,20 +582,25 @@ func formatReportText(titlePrefix string, d *ReportData, templateOverride string
 	}
 	refundLine := ""
 	if d.TotalRefund > 0 {
-		refundLine = fmt.Sprintf("↩️ 退款抵銷：%s %s", domain.FormatAmount(d.TotalRefund, d.Currency), d.Currency)
+		refundLine = fmt.Sprintf("↩️ 退款扣除：%s %s", domain.FormatAmount(d.TotalRefund, d.Currency), d.Currency)
 	}
 	deltaLine := ""
 	if d.PrevTotalAmount > 0 {
-		arrow := "📈"
-		if d.DeltaPercent < 0 {
-			arrow = "📉"
+		prevLbl := prevPeriodLabel(d.Period)
+		if math.Abs(d.DeltaPercent) < 0.05 {
+			deltaLine = fmt.Sprintf("➡️ 較%s持平（%s %s %s）", prevLbl, prevLbl, domain.FormatAmount(d.PrevTotalAmount, d.Currency), d.Currency)
+		} else {
+			arrow := "📈"
+			if d.DeltaPercent < 0 {
+				arrow = "📉"
+			}
+			deltaLine = fmt.Sprintf("%s 較%s %+.1f%%（%s %s %s）", arrow, prevLbl, d.DeltaPercent, prevLbl, domain.FormatAmount(d.PrevTotalAmount, d.Currency), d.Currency)
 		}
-		deltaLine = fmt.Sprintf("%s 對比上期：%s %s (%+.1f%%)", arrow, domain.FormatAmount(d.PrevTotalAmount, d.Currency), d.Currency, d.DeltaPercent)
 	}
 
 	var catBlock strings.Builder
 	if len(d.TopCategories) > 0 {
-		catBlock.WriteString("🏷️ 主要分類：")
+		catBlock.WriteString("🏷️ 分類佔比")
 		limit := len(d.TopCategories)
 		if limit > 5 {
 			limit = 5
@@ -579,29 +610,34 @@ func formatReportText(titlePrefix string, d *ReportData, templateOverride string
 			if d.TotalAmount > 0 {
 				share = (c.TotalAmount / d.TotalAmount) * 100
 			}
-			line := fmt.Sprintf("\n• %s %s：%s %.0f%% · %s %s (%d筆)",
-				c.CategoryIcon, c.CategoryName, renderProgressBar(share, 6), share,
-				domain.FormatAmount(c.TotalAmount, d.Currency), d.Currency, c.Count)
+			extra := fmt.Sprintf("%d 筆", c.Count)
 			if c.BudgetMonthly > 0 && d.Period == "monthly" {
-				line += fmt.Sprintf(" [預算 %.0f%%]", (c.TotalAmount/c.BudgetMonthly)*100)
+				extra += fmt.Sprintf(" · 預算 %.0f%%", (c.TotalAmount/c.BudgetMonthly)*100)
 			}
+			line := fmt.Sprintf("\n• %s %s  %s %.0f%%｜%s %s（%s）",
+				c.CategoryIcon, c.CategoryName, renderProgressBar(share, 6), share,
+				domain.FormatAmount(c.TotalAmount, d.Currency), d.Currency, extra)
 			catBlock.WriteString(line)
 		}
 	}
 
 	var topTxBlock strings.Builder
 	if len(d.TopTransactions) > 0 {
-		topTxBlock.WriteString("🏆 最大單筆消費 Top 3：")
+		topTxBlock.WriteString("🏆 最大單筆消費")
+		timeFmt := "01/02"
+		if d.Period == "daily" {
+			timeFmt = "15:04"
+		}
 		for _, tx := range d.TopTransactions {
-			topTxBlock.WriteString(fmt.Sprintf("\n• %s：%s %s (%s)",
+			topTxBlock.WriteString(fmt.Sprintf("\n• %s｜%s %s（%s）",
 				tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency,
-				tx.OccurredAt.Format("01/02")))
+				tx.OccurredAt.In(loc).Format(timeFmt)))
 		}
 	}
 
 	var pmBlock strings.Builder
 	if len(d.PaymentMethods) > 0 {
-		pmBlock.WriteString("💳 付款方式分佈：")
+		pmBlock.WriteString("💳 付款方式")
 		limit := len(d.PaymentMethods)
 		if limit > 5 {
 			limit = 5
@@ -611,31 +647,31 @@ func formatReportText(titlePrefix string, d *ReportData, templateOverride string
 			if d.TotalAmount > 0 {
 				share = (p.TotalAmount / d.TotalAmount) * 100
 			}
-			pmBlock.WriteString(fmt.Sprintf("\n• %s：%s %s (%.0f%%, %d筆)",
+			pmBlock.WriteString(fmt.Sprintf("\n• %s｜%s %s（%.0f%%，%d 筆）",
 				p.PaymentMethod, domain.FormatAmount(p.TotalAmount, d.Currency), d.Currency, share, p.Count))
 		}
 	}
 
 	var tagBlock strings.Builder
 	if len(d.TopTags) > 0 {
-		tagBlock.WriteString("🔖 熱門標籤：")
+		tagBlock.WriteString("🔖 標籤統計")
 		for _, tg := range d.TopTags {
-			tagBlock.WriteString(fmt.Sprintf("\n• #%s：%s %s (%d筆)",
+			tagBlock.WriteString(fmt.Sprintf("\n• #%s｜%s %s（%d 筆）",
 				tg.Tag, domain.FormatAmount(tg.TotalAmount, d.Currency), d.Currency, tg.Count))
 		}
 	}
 
 	var merchBlock strings.Builder
 	if len(d.TopMerchants) > 0 {
-		merchBlock.WriteString("🏪 常用商戶 Top 5：")
+		merchBlock.WriteString("🏪 常用商戶")
 		for _, m := range d.TopMerchants {
-			merchBlock.WriteString(fmt.Sprintf("\n• %s：%s %s (%d次)", m.Merchant, domain.FormatAmount(m.TotalAmount, d.Currency), d.Currency, m.Count))
+			merchBlock.WriteString(fmt.Sprintf("\n• %s｜%s %s（%d 次）", m.Merchant, domain.FormatAmount(m.TotalAmount, d.Currency), d.Currency, m.Count))
 		}
 	}
 
 	aiBlock := ""
 	if d.AISummary != "" {
-		aiBlock = "🤖 AI 消費點評：\n" + d.AISummary
+		aiBlock = "🤖 AI 消費點評\n" + d.AISummary
 	}
 
 	tmpl := strings.TrimSpace(templateOverride)

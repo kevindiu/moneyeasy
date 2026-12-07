@@ -210,7 +210,7 @@ func TestReportCustomRangeFiltersAndRichInsights(t *testing.T) {
 	if monthly.TotalAmount != 440 || len(monthly.TopTransactions) != 3 || len(monthly.PaymentMethods) != 2 || len(monthly.TopTags) != 2 {
 		t.Fatalf("unexpected rich metrics: total=%.2f topTx=%d pm=%d tags=%d", monthly.TotalAmount, len(monthly.TopTransactions), len(monthly.PaymentMethods), len(monthly.TopTags))
 	}
-	if !strings.Contains(monthly.Message, "全月預算") || !strings.Contains(monthly.Message, "最大單筆消費") || !strings.Contains(monthly.Message, "付款方式分佈") || !strings.Contains(monthly.Message, "#travel") {
+	if !strings.Contains(monthly.Message, "本月預算") || !strings.Contains(monthly.Message, "最大單筆消費") || !strings.Contains(monthly.Message, "💳 付款方式") || !strings.Contains(monthly.Message, "#travel") {
 		t.Fatalf("expected rich blocks in report message, got:\n%s", monthly.Message)
 	}
 
