@@ -233,3 +233,39 @@ func TestBuildRFC822MultipartHTMLAndRFC2047(t *testing.T) {
 		t.Fatalf("expected escaped HTML card body, got:\n%s", msg)
 	}
 }
+
+func TestTelegramTargetHTMLFormatting(t *testing.T) {
+	var body string
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			b, _ := io.ReadAll(r.Body)
+			body = string(b)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+	tg := NewTelegramTarget(func() string { return "https://tg.test" })
+	err := tg.Send(context.Background(), client, domain.ChannelConfig{
+		BotToken: "123:abc",
+		ChatID:   "999",
+	}, NotificationEvent{
+		Type:    EventExpenseRecorded,
+		Title:   "💸 已記帳｜M&S <Food> · 500 JPY",
+		Message: "🏷️ 🍜 餐飲  ·  💳 PayPay",
+	})
+	if err != nil {
+		t.Fatalf("TelegramTarget.Send error: %v", err)
+	}
+	if !strings.Contains(body, `"parse_mode":"HTML"`) {
+		t.Fatalf("expected HTML parse_mode in payload, got: %s", body)
+	}
+	if !strings.Contains(body, `M\u0026amp;S`) && !strings.Contains(body, `M&amp;S`) {
+		t.Fatalf("expected HTML-escaped merchant in payload, got: %s", body)
+	}
+	if !strings.Contains(body, `b\u003e`) && !strings.Contains(body, `<b>`) {
+		t.Fatalf("expected bold title tag in payload, got: %s", body)
+	}
+}

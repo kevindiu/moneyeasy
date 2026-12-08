@@ -104,10 +104,14 @@ func (s *RecurringScheduler) ProcessDue(ctx context.Context, now time.Time) (int
 		}
 
 		if s.dispatcher != nil {
+			freqLabel := map[string]string{"daily": "每日", "weekly": "每週", "monthly": "每月"}[r.Frequency]
+			if freqLabel == "" {
+				freqLabel = r.Frequency
+			}
 			s.dispatcher.DispatchAsync(notify.NotificationEvent{
 				Type:        notify.EventExpenseRecorded,
-				Title:       fmt.Sprintf("🔁 固定帳單自動記帳：%s %s %s", tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
-				Message:     fmt.Sprintf("規則：%s (%s)\n下次執行：%s", r.Name, r.Frequency, r.NextRunDate),
+				Title:       fmt.Sprintf("🔁 固定帳單｜%s · %s %s", tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
+				Message:     fmt.Sprintf("📋 規則：%s（%s）\n📅 下次執行：%s", r.Name, freqLabel, r.NextRunDate),
 				Transaction: tx,
 			})
 		}

@@ -309,8 +309,8 @@ func (d *Dispatcher) DispatchToChannels(ctx context.Context, channelIDs []string
 func (d *Dispatcher) SendTest(ctx context.Context, ch domain.NotificationChannel) error {
 	ev := NotificationEvent{
 		Type:      "test.ping",
-		Title:     "MoneyEasy 測試通知",
-		Message:   fmt.Sprintf("✅ 通知目標「%s」(%s) 連線成功！之後記帳狀態同定時報告都可以發送到呢度。", ch.Name, ch.Type),
+		Title:     "🔔 MoneyEasy 測試通知",
+		Message:   fmt.Sprintf("✅ 通知目標「%s」連線成功！\n之後記帳提醒同定時報告都會發送到呢度。", ch.Name),
 		Timestamp: time.Now().UTC(),
 	}
 	return d.sendToChannel(ctx, ch, ev)

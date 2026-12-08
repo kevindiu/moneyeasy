@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"strings"
@@ -51,16 +52,24 @@ func (t *TelegramTarget) Send(ctx context.Context, client *http.Client, cfg doma
 		}
 	}
 	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", base, cfg.BotToken)
-	text := ev.Title
-	if ev.Message != "" {
-		text = ev.Title + "\n" + ev.Message
+	title := strings.TrimSpace(ev.Title)
+	msg := strings.TrimSpace(ev.Message)
+	if runes := []rune(msg); len(runes) > 3600 {
+		msg = string(runes[:3600]) + "\n…"
 	}
-	if runes := []rune(text); len(runes) > 4000 {
-		text = string(runes[:4000]) + "\n…"
+	var text string
+	switch {
+	case title != "" && msg != "":
+		text = "<b>" + html.EscapeString(title) + "</b>\n\n" + html.EscapeString(msg)
+	case title != "":
+		text = "<b>" + html.EscapeString(title) + "</b>"
+	default:
+		text = html.EscapeString(msg)
 	}
 	payload := map[string]any{
 		"chat_id":                  cfg.ChatID,
 		"text":                     text,
+		"parse_mode":               "HTML",
 		"disable_web_page_preview": true,
 	}
 	if cfg.InteractiveBot {

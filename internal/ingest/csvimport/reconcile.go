@@ -525,8 +525,8 @@ func Commit(ctx context.Context, store *db.Store, dispatcher *notify.Dispatcher,
 	if dispatcher != nil && (res.ImportedCount > 0 || res.ReconciledCount > 0) {
 		dispatcher.DispatchAsync(notify.NotificationEvent{
 			Type:    notify.EventCSVImported,
-			Title:   fmt.Sprintf("📊 CSV 匯入及對數完成 (%s)", profileName),
-			Message: fmt.Sprintf("新增：%d 筆\n已對數：%d 筆\n略過：%d 筆", res.ImportedCount, res.ReconciledCount, res.SkippedCount),
+			Title:   fmt.Sprintf("📊 CSV 匯入完成｜%s", profileName),
+			Message: fmt.Sprintf("✅ 新增：%d 筆\n🔗 對數：%d 筆\n⏭️ 略過：%d 筆", res.ImportedCount, res.ReconciledCount, res.SkippedCount),
 		})
 	}
 

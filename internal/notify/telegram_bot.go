@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -238,10 +239,16 @@ func (b *TelegramBotService) handleMessage(ctx context.Context, token string, ms
 
 	switch {
 	case text == "/start" || text == "/help":
-		b.sendMessage(ctx, token, chatStr,
-			"👋 MoneyEasy 記帳助手已連線！\n\n"+
-				"直接傳消費訊息即可記數：\n• `午餐 85 Credit Card`\n• `超市 120 現金`\n• `退款 200`\n\n"+
-				"指令：\n/today — 今日消費\n/week — 本週消費\n/month — 本月消費", nil)
+		b.sendHTMLMessage(ctx, token, chatStr,
+			"<b>👋 MoneyEasy 記帳助手已連線</b>\n\n"+
+				"直接傳消費訊息即可記數：\n"+
+				"• <code>午餐 85 Credit Card</code>\n"+
+				"• <code>超市 120 現金</code>\n"+
+				"• <code>退款 200</code>\n\n"+
+				"<b>指令</b>\n"+
+				"/today — 今日消費\n"+
+				"/week — 本週消費\n"+
+				"/month — 本月消費", nil)
 	case text == "/today":
 		b.replyReport(ctx, token, chatStr, "daily")
 	case text == "/week":
@@ -257,11 +264,30 @@ func (b *TelegramBotService) handleMessage(ctx context.Context, token string, ms
 			b.sendMessage(ctx, token, chatStr, "❌ "+err.Error(), nil)
 			return
 		}
-		reply := fmt.Sprintf("💸 已記帳：%s %s %s\n分類：%s %s\n付款：%s",
-			tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency, tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod)
+		reply := formatTGBotTxHTML("💸 已記帳", tx, "")
 		kb := buildInlineKeyboard(NotificationEvent{Type: EventExpenseRecorded, Transaction: tx})
-		b.sendMessage(ctx, token, chatStr, reply, kb)
+		b.sendHTMLMessage(ctx, token, chatStr, reply, kb)
 	}
+}
+
+func formatTGBotTxHTML(prefix string, tx *domain.Transaction, catSuffix string) string {
+	title := fmt.Sprintf("%s｜%s · %s %s", prefix, tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency)
+	catIcon := strings.TrimSpace(tx.CategoryIcon)
+	if catIcon == "" {
+		catIcon = "🏷️"
+	}
+	catName := strings.TrimSpace(tx.CategoryName)
+	if catName == "" {
+		catName = "未分類"
+	}
+	if catSuffix != "" {
+		catName += " " + catSuffix
+	}
+	lines := []string{fmt.Sprintf("%s 分類：%s", catIcon, catName)}
+	if pm := strings.TrimSpace(tx.PaymentMethod); pm != "" {
+		lines = append(lines, "💳 付款："+pm)
+	}
+	return "<b>" + html.EscapeString(title) + "</b>\n\n" + html.EscapeString(strings.Join(lines, "\n"))
 }
 
 func (b *TelegramBotService) replyReport(ctx context.Context, token, chatID, period string) {
@@ -273,7 +299,11 @@ func (b *TelegramBotService) replyReport(ctx context.Context, token, chatID, per
 		b.sendMessage(ctx, token, chatID, "❌ 生成報告失敗："+err.Error(), nil)
 		return
 	}
-	b.sendMessage(ctx, token, chatID, title+"\n"+message, nil)
+	if runes := []rune(message); len(runes) > 3600 {
+		message = string(runes[:3600]) + "\n…"
+	}
+	body := "<b>" + html.EscapeString(title) + "</b>\n\n" + html.EscapeString(message)
+	b.sendHTMLMessage(ctx, token, chatID, body, nil)
 }
 
 func (b *TelegramBotService) handleCallback(ctx context.Context, token string, cb *tgCallbackQuery) {
@@ -336,10 +366,9 @@ func (b *TelegramBotService) handleCallback(ctx context.Context, token string, c
 			return
 		}
 		b.answerCallback(ctx, token, cb.ID, "已改為 "+tx.CategoryName)
-		newText := fmt.Sprintf("💸 已記帳：%s %s %s\n分類：%s %s (已更新)\n付款：%s",
-			tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency, tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod)
+		newText := formatTGBotTxHTML("💸 已記帳", tx, "（已更新）")
 		kb := buildInlineKeyboard(NotificationEvent{Type: EventExpenseRecorded, Transaction: tx})
-		b.editMessage(ctx, token, chatStr, msgID, newText, kb)
+		b.editHTMLMessage(ctx, token, chatStr, msgID, newText, kb)
 
 	case strings.HasPrefix(data, "cancelcat:"):
 		txID := strings.TrimPrefix(data, "cancelcat:")
@@ -358,10 +387,9 @@ func (b *TelegramBotService) handleCallback(ctx context.Context, token string, c
 			return
 		}
 		b.answerCallback(ctx, token, cb.ID, "補記成功！")
-		newText := fmt.Sprintf("✅ 已補記帳：%s %s %s\n分類：%s %s\n付款：%s",
-			tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency, tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod)
+		newText := formatTGBotTxHTML("✅ 已補記帳", tx, "")
 		kb := buildInlineKeyboard(NotificationEvent{Type: EventExpenseRecorded, Transaction: tx})
-		b.editMessage(ctx, token, chatStr, msgID, newText, kb)
+		b.editHTMLMessage(ctx, token, chatStr, msgID, newText, kb)
 	}
 }
 
@@ -392,11 +420,39 @@ func (b *TelegramBotService) sendMessage(ctx context.Context, token, chatID, tex
 	b.postTG(ctx, token, "sendMessage", p)
 }
 
+func (b *TelegramBotService) sendHTMLMessage(ctx context.Context, token, chatID, htmlText string, kb [][]map[string]string) {
+	p := map[string]any{
+		"chat_id":                  chatID,
+		"text":                     htmlText,
+		"parse_mode":               "HTML",
+		"disable_web_page_preview": true,
+	}
+	if len(kb) > 0 {
+		p["reply_markup"] = map[string]any{"inline_keyboard": kb}
+	}
+	b.postTG(ctx, token, "sendMessage", p)
+}
+
 func (b *TelegramBotService) editMessage(ctx context.Context, token, chatID string, msgID int64, text string, kb [][]map[string]string) {
 	p := map[string]any{
 		"chat_id":    chatID,
 		"message_id": msgID,
 		"text":       text,
+	}
+	if len(kb) > 0 {
+		p["reply_markup"] = map[string]any{"inline_keyboard": kb}
+	} else {
+		p["reply_markup"] = map[string]any{"inline_keyboard": [][]map[string]string{}}
+	}
+	b.postTG(ctx, token, "editMessageText", p)
+}
+
+func (b *TelegramBotService) editHTMLMessage(ctx context.Context, token, chatID string, msgID int64, htmlText string, kb [][]map[string]string) {
+	p := map[string]any{
+		"chat_id":    chatID,
+		"message_id": msgID,
+		"text":       htmlText,
+		"parse_mode": "HTML",
 	}
 	if len(kb) > 0 {
 		p["reply_markup"] = map[string]any{"inline_keyboard": kb}

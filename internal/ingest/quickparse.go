@@ -177,8 +177,8 @@ func (p *Pipeline) RecordNaturalText(ctx context.Context, text, source string) (
 	if source != "telegram" {
 		p.notify(notify.NotificationEvent{
 			Type:        notify.EventExpenseRecorded,
-			Title:       fmt.Sprintf("💸 已記帳 (%s)：%s %s %s", source, tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
-			Message:     fmt.Sprintf("分類：%s %s\n付款：%s", tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod),
+			Title:       fmt.Sprintf("%s｜%s · %s %s", txTypeTitlePrefix(tx.TxType), tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
+			Message:     formatTransactionNotifyBody(tx, loc, source),
 			Transaction: tx,
 		})
 	}

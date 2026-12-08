@@ -224,7 +224,7 @@ func (p *Pipeline) processExistingEvent(ctx context.Context, ev *domain.RawEvent
 			p.notify(notify.NotificationEvent{
 				Type:     notify.EventDuplicate,
 				Title:    "🔁 重覆通知已略過",
-				Message:  fmt.Sprintf("來源：%s\n內容：%s", appLabel(in.AppOrSender), truncate(in.CombinedText, 120)),
+				Message:  fmt.Sprintf("📱 來源：%s\n📝 內容：%s", appLabel(in.AppOrSender), truncate(in.CombinedText, 120)),
 				RawEvent: ev,
 			})
 			return &PushResult{Event: ev}, nil
@@ -246,8 +246,8 @@ func (p *Pipeline) processExistingEvent(ctx context.Context, ev *domain.RawEvent
 			_ = p.store.UpdateRawEvent(ctx, ev)
 			p.notify(notify.NotificationEvent{
 				Type:     notify.EventSkipped,
-				Title:    "⏭️ Email 已按篩選設定略過",
-				Message:  fmt.Sprintf("原因：%s\n寄件人：%s\n主旨：%s", reason, in.AppOrSender, truncate(in.EmailSubject, 100)),
+				Title:    "⏭️ 電郵已略過（篩選規則）",
+				Message:  fmt.Sprintf("👤 寄件人：%s\n📌 主旨：%s\n💬 原因：%s", in.AppOrSender, truncate(in.EmailSubject, 100), reason),
 				RuleSkip: true,
 				RawEvent: ev,
 			})
@@ -266,8 +266,8 @@ func (p *Pipeline) processExistingEvent(ctx context.Context, ev *domain.RawEvent
 		_ = p.store.UpdateRawEvent(ctx, ev)
 		p.notify(notify.NotificationEvent{
 			Type:     notify.EventSkipped,
-			Title:    "⏭️ 通知已按規則略過",
-			Message:  fmt.Sprintf("原因：%s\n內容：%s", reason, truncate(in.CombinedText, 120)),
+			Title:    "⏭️ 通知已略過（規則攔截）",
+			Message:  fmt.Sprintf("💬 原因：%s\n📝 內容：%s", reason, truncate(in.CombinedText, 120)),
 			RuleSkip: true,
 			RawEvent: ev,
 		})
@@ -324,8 +324,8 @@ func (p *Pipeline) processExistingEvent(ctx context.Context, ev *domain.RawEvent
 		_ = p.store.UpdateRawEvent(ctx, ev)
 		p.notify(notify.NotificationEvent{
 			Type:     notify.EventSkipped,
-			Title:    "⏭️ LLM 略過非消費通知",
-			Message:  fmt.Sprintf("來源：%s\n原因：%s\n內容：%s", appLabel(in.AppOrSender), reason, truncate(in.CombinedText, 120)),
+			Title:    "⏭️ 非消費通知已略過",
+			Message:  fmt.Sprintf("📱 來源：%s\n💬 原因：%s\n📝 內容：%s", appLabel(in.AppOrSender), reason, truncate(in.CombinedText, 120)),
 			RuleSkip: false,
 			RawEvent: ev,
 		})
@@ -378,8 +378,8 @@ func (p *Pipeline) processExistingEvent(ctx context.Context, ev *domain.RawEvent
 			_ = p.store.UpdateRawEvent(ctx, ev)
 			p.notify(notify.NotificationEvent{
 				Type:        notify.EventReconciled,
-				Title:       fmt.Sprintf("🔗 自動對數成功：%s %s %s", dupTx.Merchant, domain.FormatAmount(dupTx.Amount, dupTx.Currency), dupTx.Currency),
-				Message:     fmt.Sprintf("新來源 %s 已核對原有 %s 紀錄", in.Source, dupTx.Source),
+				Title:       fmt.Sprintf("🔗 自動對數成功｜%s · %s %s", dupTx.Merchant, domain.FormatAmount(dupTx.Amount, dupTx.Currency), dupTx.Currency),
+				Message:     fmt.Sprintf("📄 %s紀錄已自動核對原有%s交易", sourceLabel(in.Source), sourceLabel(dupTx.Source)),
 				Transaction: dupTx,
 				RawEvent:    ev,
 			})
@@ -391,8 +391,8 @@ func (p *Pipeline) processExistingEvent(ctx context.Context, ev *domain.RawEvent
 		_ = p.store.UpdateRawEvent(ctx, ev)
 		p.notify(notify.NotificationEvent{
 			Type:        notify.EventDuplicate,
-			Title:       "🔁 偵測到重覆消費已略過",
-			Message:     fmt.Sprintf("%s %s %s (%s)", dupTx.Merchant, domain.FormatAmount(dupTx.Amount, dupTx.Currency), dupTx.Currency, dupTx.OccurredAt.In(loc).Format("01/02 15:04")),
+			Title:       fmt.Sprintf("🔁 重覆消費已略過｜%s · %s %s", dupTx.Merchant, domain.FormatAmount(dupTx.Amount, dupTx.Currency), dupTx.Currency),
+			Message:     fmt.Sprintf("🕒 原交易時間：%s", dupTx.OccurredAt.In(loc).Format("01/02 15:04")),
 			Transaction: dupTx,
 			RawEvent:    ev,
 		})
@@ -453,20 +453,10 @@ func (p *Pipeline) processExistingEvent(ctx context.Context, ev *domain.RawEvent
 	ev.TransactionID = &txID
 	_ = p.store.UpdateRawEvent(ctx, ev)
 
-	msgLines := []string{
-		fmt.Sprintf("分類：%s %s", tx.CategoryIcon, tx.CategoryName),
-	}
-	if tx.Branch != "" {
-		msgLines = append(msgLines, fmt.Sprintf("分店：%s", tx.Branch))
-	}
-	msgLines = append(msgLines,
-		fmt.Sprintf("付款：%s", tx.PaymentMethod),
-		fmt.Sprintf("時間：%s", tx.OccurredAt.In(loc).Format("2006-01-02 15:04")),
-	)
 	p.notify(notify.NotificationEvent{
 		Type:        notify.EventExpenseRecorded,
-		Title:       fmt.Sprintf("💸 已記帳 (%s)：%s %s %s", in.Source, tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
-		Message:     strings.Join(msgLines, "\n"),
+		Title:       fmt.Sprintf("%s｜%s · %s %s", txTypeTitlePrefix(tx.TxType), tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
+		Message:     formatTransactionNotifyBody(tx, loc, in.Source),
 		Transaction: tx,
 		RawEvent:    ev,
 	})
@@ -762,8 +752,8 @@ func (p *Pipeline) ForceRecordEvent(ctx context.Context, eventID string, in Forc
 
 	p.notify(notify.NotificationEvent{
 		Type:        notify.EventExpenseRecorded,
-		Title:       fmt.Sprintf("✅ 已補記帳：%s %s %s", tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
-		Message:     fmt.Sprintf("分類：%s %s\n付款：%s", tx.CategoryIcon, tx.CategoryName, tx.PaymentMethod),
+		Title:       fmt.Sprintf("✅ 已補記帳｜%s · %s %s", tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
+		Message:     formatTransactionNotifyBody(tx, loc, ""),
 		Transaction: tx,
 		RawEvent:    ev,
 	})
@@ -781,8 +771,8 @@ func (p *Pipeline) markNeedsReview(ctx context.Context, ev *domain.RawEvent, res
 	_ = p.store.UpdateRawEvent(ctx, ev)
 	p.notify(notify.NotificationEvent{
 		Type:     notify.EventNeedsReview,
-		Title:    "⚠️ 有通知需要人工確認",
-		Message:  fmt.Sprintf("原因：%s\n內容：%s", reason, truncate(ev.RawPayload, 140)),
+		Title:    "⚠️ 需要人工確認",
+		Message:  fmt.Sprintf("💬 原因：%s\n📝 內容：%s", reason, truncate(ev.RawPayload, 140)),
 		RawEvent: ev,
 	})
 	return &PushResult{Event: ev}, nil
@@ -1043,10 +1033,11 @@ func (p *Pipeline) checkBudgetAlert(ctx context.Context, general domain.GeneralS
 		state.WarnedExceeded = true
 		state.WarnedThreshold = true
 		_ = p.store.SaveSetting(ctx, "budget_alert_state", state)
+		over := summary.TotalAmount - general.MonthlyBudget
 		p.notify(notify.NotificationEvent{
 			Type:        notify.EventBudgetAlert,
-			Title:       fmt.Sprintf("🚨 本月總預算已超支 (%.0f%%)", pct),
-			Message:     fmt.Sprintf("累計支出：%s %s / 預算：%s %s\n週期：%s", domain.FormatAmount(summary.TotalAmount, currency), currency, domain.FormatAmount(general.MonthlyBudget, currency), currency, summary.Label),
+			Title:       fmt.Sprintf("🚨 本月預算已超支（%.0f%%）", pct),
+			Message:     fmt.Sprintf("💰 已用：%s / %s %s\n🔺 超支：%s %s\n📅 週期：%s", domain.FormatAmount(summary.TotalAmount, currency), domain.FormatAmount(general.MonthlyBudget, currency), currency, domain.FormatAmount(over, currency), currency, summary.Label),
 			Transaction: tx,
 		})
 		return
@@ -1056,9 +1047,80 @@ func (p *Pipeline) checkBudgetAlert(ctx context.Context, general domain.GeneralS
 		_ = p.store.SaveSetting(ctx, "budget_alert_state", state)
 		p.notify(notify.NotificationEvent{
 			Type:        notify.EventBudgetAlert,
-			Title:       fmt.Sprintf("⚠️ 本月支出已達預算警戒線 (%.0f%%)", pct),
-			Message:     fmt.Sprintf("累計支出：%s %s / 預算：%s %s（警戒線 %d%%）\n週期：%s", domain.FormatAmount(summary.TotalAmount, currency), currency, domain.FormatAmount(general.MonthlyBudget, currency), currency, general.BudgetAlertThreshold, summary.Label),
+			Title:       fmt.Sprintf("⚠️ 本月預算已達警戒線（%.0f%%）", pct),
+			Message:     fmt.Sprintf("💰 已用：%s / %s %s\n🎯 警戒線：%d%%\n📅 週期：%s", domain.FormatAmount(summary.TotalAmount, currency), domain.FormatAmount(general.MonthlyBudget, currency), currency, general.BudgetAlertThreshold, summary.Label),
 			Transaction: tx,
 		})
 	}
+}
+
+func sourceLabel(src string) string {
+	switch strings.ToLower(strings.TrimSpace(src)) {
+	case "push":
+		return "推播"
+	case "email":
+		return "電郵"
+	case "telegram":
+		return "Telegram"
+	case "manual":
+		return "手動"
+	case "csv":
+		return "CSV"
+	case "recurring":
+		return "固定帳單"
+	default:
+		if src == "" {
+			return "系統"
+		}
+		return src
+	}
+}
+
+func txTypeTitlePrefix(txType string) string {
+	switch domain.NormalizeTxType(txType) {
+	case domain.TxTypeIncome:
+		return "💰 已記收入"
+	case domain.TxTypeRefund:
+		return "↩️ 已記退款"
+	case domain.TxTypeTransfer:
+		return "🔄 已記轉帳"
+	default:
+		return "💸 已記帳"
+	}
+}
+
+func formatTransactionNotifyBody(tx *domain.Transaction, loc *time.Location, source string) string {
+	catIcon := strings.TrimSpace(tx.CategoryIcon)
+	if catIcon == "" {
+		catIcon = "🏷️"
+	}
+	catName := strings.TrimSpace(tx.CategoryName)
+	if catName == "" {
+		catName = "未分類"
+	}
+	lines := []string{fmt.Sprintf("%s 分類：%s", catIcon, catName)}
+	if pm := strings.TrimSpace(tx.PaymentMethod); pm != "" {
+		lines = append(lines, "💳 付款："+pm)
+	}
+	if branch := strings.TrimSpace(tx.Branch); branch != "" {
+		lines = append(lines, "📍 分店："+branch)
+	}
+	if len(tx.Tags) > 0 {
+		tags := make([]string, 0, len(tx.Tags))
+		for _, t := range tx.Tags {
+			if s := strings.TrimSpace(t); s != "" {
+				tags = append(tags, "#"+s)
+			}
+		}
+		if len(tags) > 0 {
+			lines = append(lines, "🔖 標籤："+strings.Join(tags, " "))
+		}
+	}
+	if loc != nil && !tx.OccurredAt.IsZero() {
+		lines = append(lines, "🕒 時間："+tx.OccurredAt.In(loc).Format("01/02 15:04"))
+	}
+	if source != "" {
+		lines = append(lines, "📱 來源："+sourceLabel(source))
+	}
+	return strings.Join(lines, "\n")
 }
