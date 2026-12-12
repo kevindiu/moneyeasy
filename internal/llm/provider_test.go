@@ -27,10 +27,46 @@ func (c *captureRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	}, nil
 }
 
-func TestGeminiDisablesThinkingOn25FlashJSONMode(t *testing.T) {
+func TestGeminiThinkingConfigAcrossGenerations(t *testing.T) {
 	okResp := `{"candidates":[{"content":{"parts":[{"text":"{\"is_expense\":true,\"amount\":50,\"currency\":\"HKD\",\"merchant\":\"7-Eleven\",\"branch\":\"旺角店\"}"}]}}]}`
 
-	// 1. gemini-2.5-flash should set thinkingConfig.thinkingBudget = 0
+	// 1. gemini-3.1-flash-lite should set thinkingConfig.thinkingLevel = "minimal" (both JSON and CompleteText)
+	rt3 := &captureRoundTripper{respBody: okResp}
+	p3 := &GeminiProvider{
+		APIKey:     "test",
+		Model:      "gemini-3.1-flash-lite",
+		HTTPClient: &http.Client{Transport: rt3},
+	}
+	if _, err := p3.CompleteText(context.Background(), "sys", "user"); err != nil {
+		t.Fatalf("CompleteText gemini-3.1-flash-lite error: %v", err)
+	}
+	var payload3 map[string]any
+	_ = json.Unmarshal(rt3.lastBody, &payload3)
+	genCfg3, _ := payload3["generationConfig"].(map[string]any)
+	tc3, ok := genCfg3["thinkingConfig"].(map[string]any)
+	if !ok || tc3["thinkingLevel"] != "minimal" {
+		t.Fatalf("expected thinkingLevel=minimal for gemini-3.1-flash-lite, got %+v", genCfg3)
+	}
+
+	// 2. gemini-3-pro should set thinkingConfig.thinkingLevel = "low"
+	rt3Pro := &captureRoundTripper{respBody: okResp}
+	p3Pro := &GeminiProvider{
+		APIKey:     "test",
+		Model:      "gemini-3-pro-preview",
+		HTTPClient: &http.Client{Transport: rt3Pro},
+	}
+	if _, err := p3Pro.ExtractExpense(context.Background(), ExtractRequest{RawText: "7-Eleven 50"}); err != nil {
+		t.Fatalf("ExtractExpense gemini-3-pro error: %v", err)
+	}
+	var payload3Pro map[string]any
+	_ = json.Unmarshal(rt3Pro.lastBody, &payload3Pro)
+	genCfg3Pro, _ := payload3Pro["generationConfig"].(map[string]any)
+	tc3Pro, ok := genCfg3Pro["thinkingConfig"].(map[string]any)
+	if !ok || tc3Pro["thinkingLevel"] != "low" {
+		t.Fatalf("expected thinkingLevel=low for gemini-3-pro, got %+v", genCfg3Pro)
+	}
+
+	// 3. legacy gemini-2.5-flash should set thinkingConfig.thinkingBudget = 0
 	rt := &captureRoundTripper{respBody: okResp}
 	p := &GeminiProvider{
 		APIKey:     "test",
@@ -50,7 +86,7 @@ func TestGeminiDisablesThinkingOn25FlashJSONMode(t *testing.T) {
 		t.Fatalf("expected thinkingBudget=0 for gemini-2.5-flash, got %+v", genCfg)
 	}
 
-	// 2. gemini-2.5-pro should NOT set thinkingBudget=0
+	// 4. legacy gemini-2.5-pro should NOT set thinkingBudget=0
 	rtPro := &captureRoundTripper{respBody: okResp}
 	pPro := &GeminiProvider{
 		APIKey:     "test",
@@ -65,6 +101,14 @@ func TestGeminiDisablesThinkingOn25FlashJSONMode(t *testing.T) {
 	genCfgPro, _ := payloadPro["generationConfig"].(map[string]any)
 	if _, exists := genCfgPro["thinkingConfig"]; exists {
 		t.Fatalf("expected no thinkingConfig for gemini-2.5-pro, got %+v", genCfgPro)
+	}
+
+	// 5. pre-thinking gemini-2.0-flash should NOT set thinkingConfig, while future gemini-4-flash uses thinkingLevel=minimal
+	if tc := geminiThinkingConfig("gemini-2.0-flash"); tc != nil {
+		t.Fatalf("expected nil thinkingConfig for gemini-2.0-flash, got %+v", tc)
+	}
+	if tc := geminiThinkingConfig("gemini-4-flash"); tc == nil || tc["thinkingLevel"] != "minimal" {
+		t.Fatalf("expected thinkingLevel=minimal for future gemini-4-flash, got %+v", tc)
 	}
 }
 

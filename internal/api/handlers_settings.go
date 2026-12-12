@@ -2,13 +2,17 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"github.com/go-chi/chi/v5"
 	"github.com/kevindiu/moneyeasy/internal/db"
 	"github.com/kevindiu/moneyeasy/internal/domain"
 	"github.com/kevindiu/moneyeasy/internal/ingest"
 	"github.com/kevindiu/moneyeasy/internal/llm"
 	"github.com/kevindiu/moneyeasy/internal/report"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -204,6 +208,38 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"imported": true})
+}
+
+func (s *Server) handleBackupDatabase(w http.ResponseWriter, r *http.Request) {
+	tmpDir, err := os.MkdirTemp("", "moneyeasy-backup-*")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create temp backup dir")
+		return
+	}
+	defer os.RemoveAll(tmpDir)
+
+	destPath := filepath.Join(tmpDir, "moneyeasy.db")
+	if err := s.store.BackupToFile(r.Context(), destPath); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+
+	f, err := os.Open(destPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read backup file")
+		return
+	}
+	defer f.Close()
+
+	filename := fmt.Sprintf("moneyeasy-backup-%s.db", time.Now().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	if info, err := f.Stat(); err == nil {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", info.Size()))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
 }
 
 // --- Reports Preview & Send ---

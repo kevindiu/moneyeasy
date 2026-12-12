@@ -113,6 +113,9 @@ func (o *OpenAIProvider) CompleteText(ctx context.Context, systemPrompt, userPro
 }
 
 func (o *OpenAIProvider) generate(ctx context.Context, systemPrompt, userPrompt string, jsonMode bool) (string, error) {
+	if strings.TrimSpace(o.Model) == "" {
+		return "", fmt.Errorf("openai model is required: please fetch and select a model in Settings")
+	}
 	endpoint := o.BaseURL + "/chat/completions"
 
 	payload := map[string]any{

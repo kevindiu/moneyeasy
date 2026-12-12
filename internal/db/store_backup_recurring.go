@@ -4,11 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/google/uuid"
 	"github.com/kevindiu/moneyeasy/internal/domain"
+	"os"
 	"strings"
 	"time"
 )
+
+// BackupToFile writes a consistent, compacted standalone SQLite snapshot to destPath using VACUUM INTO.
+func (s *Store) BackupToFile(ctx context.Context, destPath string) error {
+	if strings.TrimSpace(destPath) == "" {
+		return fmt.Errorf("backup destination path is required")
+	}
+	_ = os.Remove(destPath)
+	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, destPath); err != nil {
+		return fmt.Errorf("vacuum into backup: %w", err)
+	}
+	return nil
+}
 
 // --- Config Export / Import ---
 

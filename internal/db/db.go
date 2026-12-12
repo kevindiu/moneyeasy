@@ -229,7 +229,7 @@ func (s *Store) seedDefaults(ctx context.Context) error {
 
 	if err := s.seedSettingIfMissing(ctx, "llm", domain.LLMSettings{
 		Provider:            "gemini",
-		Model:               "gemini-2.5-flash",
+		Model:               "",
 		APIKey:              "",
 		BaseURL:             "",
 		ConfidenceThreshold: 0.7,

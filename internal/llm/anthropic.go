@@ -95,6 +95,9 @@ func (a *AnthropicProvider) CompleteText(ctx context.Context, systemPrompt, user
 }
 
 func (a *AnthropicProvider) generate(ctx context.Context, systemPrompt, userPrompt string, temp float64) (string, error) {
+	if strings.TrimSpace(a.Model) == "" {
+		return "", fmt.Errorf("anthropic model is required: please fetch and select a model in Settings")
+	}
 	base := strings.TrimRight(a.BaseURL, "/")
 	if base == "" {
 		base = "https://api.anthropic.com/v1"
@@ -103,7 +106,7 @@ func (a *AnthropicProvider) generate(ctx context.Context, systemPrompt, userProm
 
 	payload := map[string]any{
 		"model":       a.Model,
-		"max_tokens":  512,
+		"max_tokens":  4096,
 		"temperature": temp,
 		"system":      systemPrompt,
 		"messages": []map[string]string{

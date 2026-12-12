@@ -145,6 +145,7 @@ func (s *Server) Router(staticDir string) http.Handler {
 
 			ui.Get("/config/export", s.handleExportConfig)
 			ui.Post("/config/import", s.handleImportConfig)
+			ui.Get("/backup/database", s.handleBackupDatabase)
 		})
 
 		api.NotFound(func(w http.ResponseWriter, _ *http.Request) {

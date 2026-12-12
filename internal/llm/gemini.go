@@ -99,6 +99,9 @@ func (g *GeminiProvider) CompleteText(ctx context.Context, systemPrompt, userPro
 }
 
 func (g *GeminiProvider) generate(ctx context.Context, systemPrompt, userPrompt string, jsonMode bool) (string, error) {
+	if strings.TrimSpace(g.Model) == "" {
+		return "", fmt.Errorf("gemini model is required: please fetch and select a model in Settings")
+	}
 	base := strings.TrimRight(g.BaseURL, "/")
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com/v1beta"
@@ -111,10 +114,9 @@ func (g *GeminiProvider) generate(ctx context.Context, systemPrompt, userPrompt 
 	if jsonMode {
 		genCfg["temperature"] = 0.1
 		genCfg["responseMimeType"] = "application/json"
-		// Disable thinking tokens on Gemini 2.5 Flash models for fast, low-token JSON extraction.
-		if strings.Contains(strings.ToLower(g.Model), "2.5-flash") {
-			genCfg["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
-		}
+	}
+	if tc := geminiThinkingConfig(g.Model); tc != nil {
+		genCfg["thinkingConfig"] = tc
 	}
 
 	payload := map[string]any{
@@ -172,4 +174,28 @@ func (g *GeminiProvider) generate(ctx context.Context, systemPrompt, userPrompt 
 		return "", fmt.Errorf("gemini returned empty candidates")
 	}
 	return parsed.Candidates[0].Content.Parts[0].Text, nil
+}
+
+// geminiThinkingConfig returns a low-cost thinking configuration appropriate for the model generation:
+// - Pre-thinking models (Gemini 1.x / 2.0): nil
+// - Legacy Gemini 2.5 Flash: thinkingBudget = 0 (2.5 Pro: nil)
+// - Gemini 3+ (and future generations): thinkingLevel = "minimal" for Flash, "low" otherwise
+func geminiThinkingConfig(model string) map[string]any {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if !strings.Contains(m, "gemini-") {
+		return nil
+	}
+	if strings.Contains(m, "gemini-1.") || strings.Contains(m, "gemini-2.0") {
+		return nil
+	}
+	if strings.Contains(m, "gemini-2.5") {
+		if strings.Contains(m, "flash") {
+			return map[string]any{"thinkingBudget": 0}
+		}
+		return nil
+	}
+	if strings.Contains(m, "flash") {
+		return map[string]any{"thinkingLevel": "minimal"}
+	}
+	return map[string]any{"thinkingLevel": "low"}
 }

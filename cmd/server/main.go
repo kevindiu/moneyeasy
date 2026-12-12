@@ -33,7 +33,18 @@ func (a *botActionsAdapter) RescueEvent(ctx context.Context, eventID string) (*d
 }
 
 func (a *botActionsAdapter) GenerateReport(ctx context.Context, period string) (string, string, error) {
-	d, err := report.Generate(ctx, a.store, llm.NewProvider, period, true, time.Now())
+	var repCfg domain.ReportSettings
+	_ = a.store.GetSetting(ctx, "reports", &repCfg)
+	useAI := false
+	switch period {
+	case "daily":
+		useAI = repCfg.Daily.UseAISummary
+	case "weekly":
+		useAI = repCfg.Weekly.UseAISummary
+	case "monthly":
+		useAI = repCfg.Monthly.UseAISummary
+	}
+	d, err := report.Generate(ctx, a.store, llm.NewProvider, period, useAI, time.Now())
 	if err != nil {
 		return "", "", err
 	}

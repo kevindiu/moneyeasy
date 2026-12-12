@@ -365,6 +365,32 @@ export const api = {
   exportConfig: () => request<unknown>('/config/export'),
   importConfig: (data: unknown) =>
     request<{ imported: boolean }>('/config/import', { method: 'POST', body: JSON.stringify(data) }),
+  downloadDatabaseBackup: async (): Promise<void> => {
+    const headers = new Headers();
+    const pw = getSavedPassword();
+    if (pw) headers.set('X-App-Password', pw);
+    const res = await fetch('/api/v1/backup/database', { headers });
+    if (res.status === 401) {
+      unauthorizedHandler?.();
+      throw new Error('Unauthorized');
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('Content-Disposition') || '';
+    const match = cd.match(/filename="([^"]+)"/);
+    const filename = match?.[1] || `moneyeasy-backup-${new Date().toISOString().slice(0, 10)}.db`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
   listLLMProviders: () => request<import('../types').LLMProviderMeta[]>('/settings/llm/providers'),
   getDefaultReportTemplate: () => request<{ template: string }>('/reports/template/default'),
   detectCSVFile: async (file: File): Promise<import('../types').CSVDetectResult> => {

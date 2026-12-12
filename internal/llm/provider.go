@@ -168,7 +168,6 @@ func init() {
 		ID:              "gemini",
 		Name:            "Google Gemini",
 		Description:     "Google Gemini API",
-		DefaultModel:    "gemini-2.5-flash",
 		EnvVar:          "GEMINI_API_KEY",
 		RequiresAPIKey:  true,
 		SupportsBaseURL: true,
@@ -176,18 +175,13 @@ func init() {
 		if cfg.APIKey == "" {
 			return nil, fmt.Errorf("gemini api_key is required")
 		}
-		model := cfg.Model
-		if model == "" {
-			model = "gemini-2.5-flash"
-		}
-		return &GeminiProvider{APIKey: cfg.APIKey, Model: model, BaseURL: cfg.BaseURL}, nil
+		return &GeminiProvider{APIKey: cfg.APIKey, Model: strings.TrimSpace(cfg.Model), BaseURL: cfg.BaseURL}, nil
 	})
 
 	RegisterProvider(ProviderMeta{
 		ID:              "openai",
 		Name:            "OpenAI",
 		Description:     "OpenAI Chat Completions API",
-		DefaultModel:    "gpt-4o-mini",
 		EnvVar:          "OPENAI_API_KEY",
 		RequiresAPIKey:  true,
 		SupportsBaseURL: true,
@@ -195,22 +189,17 @@ func init() {
 		if cfg.APIKey == "" && cfg.BaseURL == "" {
 			return nil, fmt.Errorf("openai api_key is required")
 		}
-		model := cfg.Model
-		if model == "" {
-			model = "gpt-4o-mini"
-		}
 		baseURL := strings.TrimRight(cfg.BaseURL, "/")
 		if baseURL == "" {
 			baseURL = "https://api.openai.com/v1"
 		}
-		return &OpenAIProvider{APIKey: cfg.APIKey, Model: model, BaseURL: baseURL, ProviderName: "openai"}, nil
+		return &OpenAIProvider{APIKey: cfg.APIKey, Model: strings.TrimSpace(cfg.Model), BaseURL: baseURL, ProviderName: "openai"}, nil
 	})
 
 	RegisterProvider(ProviderMeta{
 		ID:              "anthropic",
 		Name:            "Anthropic Claude",
 		Description:     "Anthropic Messages API",
-		DefaultModel:    "claude-3-5-haiku-latest",
 		EnvVar:          "ANTHROPIC_API_KEY",
 		RequiresAPIKey:  true,
 		SupportsBaseURL: true,
@@ -218,31 +207,22 @@ func init() {
 		if cfg.APIKey == "" {
 			return nil, fmt.Errorf("anthropic api_key is required")
 		}
-		model := cfg.Model
-		if model == "" {
-			model = "claude-3-5-haiku-latest"
-		}
-		return &AnthropicProvider{APIKey: cfg.APIKey, Model: model, BaseURL: cfg.BaseURL}, nil
+		return &AnthropicProvider{APIKey: cfg.APIKey, Model: strings.TrimSpace(cfg.Model), BaseURL: cfg.BaseURL}, nil
 	})
 
 	RegisterProvider(ProviderMeta{
 		ID:              "openai_compatible",
 		Name:            "OpenAI-Compatible (Ollama / OpenRouter / DeepSeek)",
 		Description:     "任何相容 OpenAI Chat API 嘅本地或雲端模型服務",
-		DefaultModel:    "gpt-4o-mini",
 		EnvVar:          "OPENAI_API_KEY",
 		RequiresAPIKey:  false,
 		SupportsBaseURL: true,
 	}, func(cfg domain.LLMSettings) (Provider, error) {
-		model := cfg.Model
-		if model == "" {
-			model = "gpt-4o-mini"
-		}
 		baseURL := strings.TrimRight(cfg.BaseURL, "/")
 		if baseURL == "" {
 			baseURL = "https://api.openai.com/v1"
 		}
-		return &OpenAIProvider{APIKey: cfg.APIKey, Model: model, BaseURL: baseURL, ProviderName: "openai_compatible"}, nil
+		return &OpenAIProvider{APIKey: cfg.APIKey, Model: strings.TrimSpace(cfg.Model), BaseURL: baseURL, ProviderName: "openai_compatible"}, nil
 	})
 }
 

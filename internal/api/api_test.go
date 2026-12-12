@@ -486,4 +486,18 @@ func TestTransactionTypesAndRegionPresets(t *testing.T) {
 	if recRecRun.Code != http.StatusOK || !strings.Contains(recRecRun.Body.String(), `"created_count":1`) {
 		t.Fatalf("expected recurring run to create 1 tx, got %d %s", recRecRun.Code, recRecRun.Body.String())
 	}
+
+	// Verify full SQLite database backup download via VACUUM INTO
+	reqBackup := httptest.NewRequest(http.MethodGet, "/api/v1/backup/database", nil)
+	recBackup := httptest.NewRecorder()
+	handler.ServeHTTP(recBackup, reqBackup)
+	if recBackup.Code != http.StatusOK {
+		t.Fatalf("expected 200 on backup/database, got %d: %s", recBackup.Code, recBackup.Body.String())
+	}
+	if !strings.HasPrefix(recBackup.Body.String(), "SQLite format 3\x00") {
+		t.Fatalf("expected valid SQLite header in database backup, got %d bytes", recBackup.Body.Len())
+	}
+	if cd := recBackup.Header().Get("Content-Disposition"); !strings.Contains(cd, ".db") {
+		t.Fatalf("expected .db Content-Disposition, got %q", cd)
+	}
 }
