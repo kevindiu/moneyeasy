@@ -2,16 +2,19 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, CheckSquare, Download, RotateCcw, Search, SlidersHorizontal, Square, Trash2, Upload } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
-import type { Category, Transaction, TxType } from '../types';
+import type { Category, Transaction, TransactionSummary, TxType } from '../types';
 import { formatMoney, getTxTypeMeta } from './DashboardPage';
 
 interface TransactionsPageProps {
   refreshKey: number;
   categories: Category[];
+  paymentMethods?: string[];
   commonTags?: string[];
   defaultCurrency?: string;
   initialCategoryId?: string;
   initialMonth?: string;
+  initialFromDate?: string;
+  initialToDate?: string;
   onEditTx: (tx: Transaction) => void;
   onRefresh?: () => void;
   onOpenCSVImport?: () => void;
@@ -22,16 +25,20 @@ const PAGE_SIZE = 100;
 export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   refreshKey,
   categories,
+  paymentMethods = [],
   commonTags = [],
   defaultCurrency = 'USD',
   initialCategoryId = '',
   initialMonth = '',
+  initialFromDate = '',
+  initialToDate = '',
   onEditTx,
   onRefresh,
   onOpenCSVImport,
 }) => {
   const { t, tr } = useI18n();
   const [txs, setTxs] = useState<Transaction[]>([]);
+  const [serverSummary, setServerSummary] = useState<TransactionSummary | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkCatId, setBulkCatId] = useState('');
@@ -45,10 +52,17 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   const [tag, setTag] = useState('');
   const [debouncedTag, setDebouncedTag] = useState('');
   const [month, setMonth] = useState(initialMonth);
+  const [fromDate, setFromDate] = useState(initialFromDate);
+  const [toDate, setToDate] = useState(initialToDate);
   const [categoryId, setCategoryId] = useState(initialCategoryId);
+  const [paymentMethod, setPaymentMethod] = useState('');
+  const [reconciled, setReconciled] = useState('');
   const [source, setSource] = useState('');
   const [txType, setTxType] = useState<'' | TxType>('');
-  const [showMobileFilters, setShowMobileFilters] = useState(Boolean(initialCategoryId || initialMonth));
+  const [sort, setSort] = useState('date_desc');
+  const [showMobileFilters, setShowMobileFilters] = useState(
+    Boolean(initialCategoryId || initialMonth || initialFromDate || initialToDate),
+  );
   const reqGenRef = useRef(0);
 
   useEffect(() => {
@@ -58,6 +72,14 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   useEffect(() => {
     if (initialMonth !== undefined) setMonth(initialMonth);
   }, [initialMonth]);
+
+  useEffect(() => {
+    if (initialFromDate !== undefined) setFromDate(initialFromDate);
+  }, [initialFromDate]);
+
+  useEffect(() => {
+    if (initialToDate !== undefined) setToDate(initialToDate);
+  }, [initialToDate]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -71,21 +93,32 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     let active = true;
     const gen = ++reqGenRef.current;
     setLoading(true);
-    api
-      .listTransactions({
-        month,
-        category_id: categoryId,
-        source,
-        tx_type: txType,
-        tag: debouncedTag,
-        q: debouncedQuery,
+    const baseFilter = {
+      month: fromDate || toDate ? '' : month,
+      from_date: fromDate,
+      to_date: toDate,
+      category_id: categoryId,
+      payment_method: paymentMethod,
+      reconciled,
+      source,
+      tx_type: txType,
+      tag: debouncedTag,
+      q: debouncedQuery,
+    };
+    Promise.all([
+      api.listTransactions({
+        ...baseFilter,
+        sort,
         limit: PAGE_SIZE,
         offset: 0,
-      })
-      .then((res) => {
+      }),
+      api.getTransactionsSummary(baseFilter).catch(() => null),
+    ])
+      .then(([res, sum]) => {
         if (active && reqGenRef.current === gen) {
           setTxs(res);
           setHasMore(res.length === PAGE_SIZE);
+          setServerSummary(sum);
         }
       })
       .finally(() => {
@@ -94,7 +127,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     return () => {
       active = false;
     };
-  }, [month, categoryId, source, txType, debouncedTag, debouncedQuery, refreshKey]);
+  }, [month, fromDate, toDate, categoryId, paymentMethod, reconciled, source, txType, debouncedTag, debouncedQuery, sort, refreshKey]);
 
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
@@ -102,12 +135,17 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     setLoadingMore(true);
     try {
       const next = await api.listTransactions({
-        month,
+        month: fromDate || toDate ? '' : month,
+        from_date: fromDate,
+        to_date: toDate,
         category_id: categoryId,
+        payment_method: paymentMethod,
+        reconciled,
         source,
         tx_type: txType,
         tag: debouncedTag,
         q: debouncedQuery,
+        sort,
         limit: PAGE_SIZE,
         offset: txs.length,
       });
@@ -120,22 +158,30 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     }
   };
 
-  const netSpend = txs.reduce((sum, tx) => {
+  const fallbackNetSpend = txs.reduce((sum, tx) => {
     if (tx.tx_type === 'income' || tx.tx_type === 'transfer') return sum;
     return tx.tx_type === 'refund' ? sum - tx.amount : sum + tx.amount;
   }, 0);
-  const incomeTotal = txs.reduce((sum, tx) => (tx.tx_type === 'income' ? sum + tx.amount : sum), 0);
+  const fallbackIncomeTotal = txs.reduce((sum, tx) => (tx.tx_type === 'income' ? sum + tx.amount : sum), 0);
+  const totalCount = serverSummary ? serverSummary.count : txs.length;
+  const netSpend = serverSummary ? serverSummary.net_spend : fallbackNetSpend;
+  const incomeTotal = serverSummary ? serverSummary.income_total : fallbackIncomeTotal;
   const displayCurrency = txs[0]?.currency || defaultCurrency || 'USD';
-  const activeExtraFilterCount = [tag, month, categoryId, source, txType].filter(Boolean).length;
-  const hasFilters = Boolean(query || activeExtraFilterCount > 0);
+  const activeExtraFilterCount = [tag, month, fromDate, toDate, categoryId, paymentMethod, reconciled, source, txType].filter(Boolean).length;
+  const hasFilters = Boolean(query || activeExtraFilterCount > 0 || sort !== 'date_desc');
 
   const clearFilters = () => {
     setQuery('');
     setTag('');
     setMonth('');
+    setFromDate('');
+    setToDate('');
     setCategoryId('');
+    setPaymentMethod('');
+    setReconciled('');
     setSource('');
     setTxType('');
+    setSort('date_desc');
   };
 
   const groupedByDate = useMemo(() => {
@@ -176,7 +222,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
         <h1 className="text-xl font-bold text-white">{t('tx.title')}</h1>
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <span className="text-xs text-slate-400">
-            {tr(`${txs.length} 筆`, `${txs.length} items`, `${txs.length} 件`)} · {tr('淨支出', 'Net Spend', '純支出')} {formatMoney(netSpend, displayCurrency)}
+            {tr(`${totalCount} 筆`, `${totalCount} items`, `${totalCount} 件`)} · {tr('淨支出', 'Net Spend', '純支出')} {formatMoney(netSpend, displayCurrency)}
             {incomeTotal > 0 ? ` · ${t('tx.type.income')} ${formatMoney(incomeTotal, displayCurrency)}` : ''}
           </span>
           <button
@@ -206,7 +252,19 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
           <button
             type="button"
             onClick={() =>
-              api.downloadTransactionsCSV({ month, category_id: categoryId, source, tx_type: txType, tag, q: query })
+              api.downloadTransactionsCSV({
+                month: fromDate || toDate ? '' : month,
+                from_date: fromDate,
+                to_date: toDate,
+                category_id: categoryId,
+                payment_method: paymentMethod,
+                reconciled,
+                source,
+                tx_type: txType,
+                tag,
+                q: query,
+                sort,
+              })
             }
             className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-emerald-300 border border-slate-700"
           >
@@ -247,7 +305,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
           </button>
         </div>
 
-        <div className={`${showMobileFilters ? 'grid' : 'hidden'} sm:grid grid-cols-1 sm:grid-cols-5 gap-2`}>
+        <div className={`${showMobileFilters ? 'grid' : 'hidden'} sm:grid grid-cols-2 sm:grid-cols-5 gap-2`}>
           <input
             type="text"
             placeholder={t('tx.tagPlaceholder')}
@@ -270,7 +328,13 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
           <input
             type="month"
             value={month}
-            onChange={(e) => setMonth(e.target.value)}
+            onChange={(e) => {
+              setMonth(e.target.value);
+              if (e.target.value) {
+                setFromDate('');
+                setToDate('');
+              }
+            }}
             className="px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
           />
           <select
@@ -296,6 +360,57 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
             <option value="income">{t('tx.type.income')}</option>
             <option value="refund">{t('tx.type.refund')}</option>
             <option value="transfer">{t('tx.type.transfer')}</option>
+          </select>
+          <input
+            type="date"
+            aria-label="From date"
+            value={fromDate}
+            onChange={(e) => {
+              setFromDate(e.target.value);
+              if (e.target.value) setMonth('');
+            }}
+            className="px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+          />
+          <input
+            type="date"
+            aria-label="To date"
+            value={toDate}
+            onChange={(e) => {
+              setToDate(e.target.value);
+              if (e.target.value) setMonth('');
+            }}
+            className="px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+          />
+          <select
+            value={paymentMethod}
+            onChange={(e) => setPaymentMethod(e.target.value)}
+            className="px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+          >
+            <option value="">{tr('所有付款方式', 'All Payments', 'すべての支払方法')}</option>
+            {paymentMethods.map((pm) => (
+              <option key={pm} value={pm}>
+                {pm}
+              </option>
+            ))}
+          </select>
+          <select
+            value={reconciled}
+            onChange={(e) => setReconciled(e.target.value)}
+            className="px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+          >
+            <option value="">{tr('所有對數狀態', 'All Statuses', 'すべての照合状態')}</option>
+            <option value="true">{tr('已對數', 'Reconciled', '照合済')}</option>
+            <option value="false">{tr('未對數', 'Unreconciled', '未照合')}</option>
+          </select>
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value)}
+            className="px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+          >
+            <option value="date_desc">{tr('日期：新 → 舊', 'Date: Newest', '日付：新しい順')}</option>
+            <option value="date_asc">{tr('日期：舊 → 新', 'Date: Oldest', '日付：古い順')}</option>
+            <option value="amount_desc">{tr('金額：高 → 低', 'Amount: High → Low', '金額：高い順')}</option>
+            <option value="amount_asc">{tr('金額：低 → 高', 'Amount: Low → High', '金額：低い順')}</option>
           </select>
         </div>
 
@@ -422,8 +537,9 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-slate-900/80 border border-slate-800 text-xs">
           <div className="flex flex-wrap items-center gap-3 text-slate-300 tabular-nums">
             <span>
-              {tr(`顯示 ${txs.length} 筆`, `${txs.length} transactions`, `${txs.length} 件表示`)}
-              {hasMore ? '+' : ''}
+              {serverSummary && totalCount > txs.length
+                ? tr(`顯示 ${txs.length} / 共 ${totalCount} 筆`, `Showing ${txs.length} of ${totalCount}`, `${totalCount} 件中 ${txs.length} 件表示`)
+                : tr(`共 ${totalCount} 筆`, `${totalCount} transactions`, `${totalCount} 件`)}
             </span>
             <span className="text-white font-semibold">
               {tr('淨支出', 'Net Spend', '純支出')}: {formatMoney(netSpend, displayCurrency)}

@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kevindiu/moneyeasy/internal/domain"
 )
 
 type captureRoundTripper struct {
@@ -166,5 +169,147 @@ func TestBuildUserPromptDeduplicatesPayload(t *testing.T) {
 	})
 	if strings.Count(extraPrompt, "HKD 100") != 1 || !strings.Contains(extraPrompt, "Merchant: 7-Eleven Central") {
 		t.Fatalf("expected extra raw text once without duplicating body, got:\n%s", extraPrompt)
+	}
+}
+
+func TestBuildUserPromptTruncatesLongEmailAndStripsURLs(t *testing.T) {
+	longURL := "https://tracking.example.com/click?token=abcdefghijklmnopqrstuvwxyz0123456789"
+	body := "Charge: USD 19.99 at Cloud Service\n\n\n\n" + longURL + "\n" + strings.Repeat("詳細條款內容", 500)
+	prompt := BuildUserPrompt(ExtractRequest{
+		Source:     "email",
+		AppName:    "billing@cloud.example",
+		Title:      "Monthly Receipt",
+		Body:       body,
+		RawText:    body,
+		ReceivedAt: time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC),
+	})
+	if strings.Contains(prompt, longURL) {
+		t.Fatalf("expected long tracking URL to be stripped, got:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "[url]") {
+		t.Fatalf("expected [url] placeholder in prompt, got:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "…") {
+		t.Fatalf("expected truncated body to end with ellipsis, got len=%d", len([]rune(prompt)))
+	}
+	if len([]rune(prompt)) > 2100 {
+		t.Fatalf("expected truncated prompt <= 2100 runes, got %d", len([]rune(prompt)))
+	}
+}
+
+type stubLLMProvider struct {
+	name          string
+	extractCalled int
+	textCalled    int
+	extractErr    error
+	textErr       error
+	extractRes    *ExtractResult
+	textRes       string
+}
+
+func (s *stubLLMProvider) Name() string { return s.name }
+func (s *stubLLMProvider) ExtractExpense(_ context.Context, _ ExtractRequest) (*ExtractResult, error) {
+	s.extractCalled++
+	if s.extractErr != nil {
+		return nil, s.extractErr
+	}
+	return s.extractRes, nil
+}
+func (s *stubLLMProvider) CompleteText(_ context.Context, _, _ string) (string, error) {
+	s.textCalled++
+	if s.textErr != nil {
+		return "", s.textErr
+	}
+	return s.textRes, nil
+}
+
+func TestFallbackProviderBehavior(t *testing.T) {
+	// 1. Primary succeeds -> fallback not called, Name() == primary
+	p1 := &stubLLMProvider{name: "gemini", extractRes: &ExtractResult{IsExpense: true, Amount: 42}}
+	f1 := &stubLLMProvider{name: "openai", extractRes: &ExtractResult{IsExpense: true, Amount: 99}}
+	w1 := NewFallbackProvider(p1, f1)
+	res, err := w1.ExtractExpense(context.Background(), ExtractRequest{RawText: "lunch 42"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Amount != 42 || f1.extractCalled != 0 || w1.Name() != "gemini" {
+		t.Fatalf("expected primary used without fallback, got amount=%v fbCalls=%d name=%s", res.Amount, f1.extractCalled, w1.Name())
+	}
+
+	// 2. Primary fails -> fallback succeeds, Name() == fallback
+	p2 := &stubLLMProvider{name: "gemini", extractErr: errors.New("429 rate limit"), textErr: errors.New("503 down")}
+	f2 := &stubLLMProvider{name: "openai", extractRes: &ExtractResult{IsExpense: true, Amount: 55}, textRes: "ok from backup"}
+	w2 := NewFallbackProvider(p2, f2)
+	res, err = w2.ExtractExpense(context.Background(), ExtractRequest{RawText: "coffee 55"})
+	if err != nil {
+		t.Fatalf("expected fallback ExtractExpense success, got %v", err)
+	}
+	if res.Amount != 55 || p2.extractCalled != 1 || f2.extractCalled != 1 || w2.Name() != "openai" {
+		t.Fatalf("unexpected fallback state: amount=%v pCalls=%d fCalls=%d name=%s", res.Amount, p2.extractCalled, f2.extractCalled, w2.Name())
+	}
+	txt, err := w2.CompleteText(context.Background(), "sys", "user")
+	if err != nil || txt != "ok from backup" || w2.Name() != "openai" {
+		t.Fatalf("expected fallback CompleteText success, got txt=%q err=%v name=%s", txt, err, w2.Name())
+	}
+
+	// 3. Both fail -> combined error
+	p3 := &stubLLMProvider{name: "gemini", extractErr: errors.New("primary boom")}
+	f3 := &stubLLMProvider{name: "anthropic", extractErr: errors.New("fallback boom")}
+	w3 := NewFallbackProvider(p3, f3)
+	if _, err := w3.ExtractExpense(context.Background(), ExtractRequest{RawText: "x"}); err == nil ||
+		!strings.Contains(err.Error(), "primary boom") || !strings.Contains(err.Error(), "fallback boom") {
+		t.Fatalf("expected combined error, got %v", err)
+	}
+
+	// 4. context.Canceled does not call fallback
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p4 := &stubLLMProvider{name: "gemini", extractErr: context.Canceled}
+	f4 := &stubLLMProvider{name: "openai", extractRes: &ExtractResult{IsExpense: true, Amount: 10}}
+	w4 := NewFallbackProvider(p4, f4)
+	if _, err := w4.ExtractExpense(ctx, ExtractRequest{RawText: "x"}); err == nil {
+		t.Fatalf("expected canceled error")
+	}
+	if f4.extractCalled != 0 {
+		t.Fatalf("expected fallback NOT called when context is canceled, got %d", f4.extractCalled)
+	}
+}
+
+func TestNewProviderAndApplyEnvFallbackWithBackup(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "env-gemini")
+	t.Setenv("OPENAI_API_KEY", "env-openai")
+
+	cfg := ApplyEnvFallback(domain.LLMSettings{
+		Provider:         "gemini",
+		FallbackEnabled:  true,
+		FallbackProvider: "openai",
+	})
+	if cfg.APIKey != "env-gemini" || cfg.FallbackAPIKey != "env-openai" {
+		t.Fatalf("expected both env keys filled, got primary=%q fallback=%q", cfg.APIKey, cfg.FallbackAPIKey)
+	}
+	prov, err := NewProvider(cfg)
+	if err != nil {
+		t.Fatalf("NewProvider failed: %v", err)
+	}
+	if _, ok := prov.(*fallbackProvider); !ok {
+		t.Fatalf("expected *fallbackProvider when both primary and fallback are valid, got %T", prov)
+	}
+	if !strings.HasPrefix(prov.Name(), "gemini") {
+		t.Fatalf("expected initial Name() starting with gemini, got %s", prov.Name())
+	}
+
+	// If primary lacks APIKey and fallback is valid, NewProvider returns fallback directly
+	t.Setenv("GEMINI_API_KEY", "")
+	fbOnly, err := NewProvider(domain.LLMSettings{
+		Provider:         "gemini",
+		FallbackEnabled:  true,
+		FallbackProvider: "openai",
+		FallbackAPIKey:   "explicit-openai",
+	})
+	if err != nil {
+		t.Fatalf("expected fallback-only provider, got err=%v", err)
+	}
+	if !strings.HasPrefix(fbOnly.Name(), "openai") {
+		t.Fatalf("expected Name() starting with openai, got %s", fbOnly.Name())
 	}
 }

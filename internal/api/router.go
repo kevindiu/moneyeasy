@@ -47,7 +47,9 @@ func parseAllowedOrigins() []string {
 
 func (s *Server) Router(staticDir string) http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.RealIP)
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_PROXY")), "true") {
+		r.Use(middleware.RealIP)
+	}
 	r.Use(redactedRequestLogger)
 	r.Use(middleware.Recoverer)
 	if origins := parseAllowedOrigins(); len(origins) > 0 {
@@ -64,6 +66,7 @@ func (s *Server) Router(staticDir string) http.Handler {
 		api.Get("/health", s.handleHealth)
 		api.Get("/auth/status", s.handleAuthStatus)
 		api.Post("/auth/verify", s.handleAuthVerify)
+		api.Post("/auth/logout", s.handleAuthLogout)
 
 		// Ingest endpoints authenticated by API key (for iOS Shortcuts / Email webhooks)
 		api.With(s.requireIngestAPIKey).Post("/ingest/push", s.handleIngestPush)
@@ -76,6 +79,7 @@ func (s *Server) Router(staticDir string) http.Handler {
 			ui.Get("/dashboard", s.handleDashboard)
 
 			ui.Get("/transactions", s.handleListTransactions)
+			ui.Get("/transactions/summary", s.handleSummarizeTransactions)
 			ui.Get("/transactions/export", s.handleExportTransactionsCSV)
 			ui.Post("/transactions", s.handleCreateTransaction)
 			ui.Post("/transactions/bulk", s.handleBulkTransactions)
@@ -189,19 +193,24 @@ func (s *Server) requireIngestAPIKey(next http.Handler) http.Handler {
 
 func (s *Server) requireAppPassword(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.appPassword == "" {
+		if s.appPassword == "" || s.validSessionCookie(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !s.checkAppPassword(r) {
-			writeError(w, http.StatusUnauthorized, "unauthorized")
+		if s.isAuthRateLimited(r) {
+			writeError(w, http.StatusTooManyRequests, "too many attempts, please wait a minute")
 			return
 		}
-		next.ServeHTTP(w, r)
+		if s.checkHeaderAppPassword(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		s.recordFailedAuthAttempt(r)
+		writeError(w, http.StatusUnauthorized, "unauthorized")
 	})
 }
 
-func (s *Server) checkAppPassword(r *http.Request) bool {
+func (s *Server) checkHeaderAppPassword(r *http.Request) bool {
 	if s.appPassword == "" {
 		return true
 	}
@@ -212,7 +221,14 @@ func (s *Server) checkAppPassword(r *http.Request) bool {
 			provided = strings.TrimSpace(auth[7:])
 		}
 	}
+	if provided == "" {
+		return false
+	}
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(s.appPassword)) == 1
+}
+
+func (s *Server) checkAppPassword(r *http.Request) bool {
+	return s.appPassword == "" || s.validSessionCookie(r) || s.checkHeaderAppPassword(r)
 }
 
 func spaHandler(staticDir string) http.HandlerFunc {

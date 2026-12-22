@@ -2,12 +2,18 @@ package ingest
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/kevindiu/moneyeasy/internal/db"
 	"github.com/kevindiu/moneyeasy/internal/domain"
 	"github.com/kevindiu/moneyeasy/internal/llm"
+	"github.com/kevindiu/moneyeasy/internal/notify"
 )
 
 type mockLLM struct {
@@ -412,5 +418,301 @@ func TestBranchExtractionAndSearch(t *testing.T) {
 	byBranch, err := store.ListTransactions(ctx, db.TransactionFilter{Query: "旺角店"})
 	if err != nil || len(byBranch) != 1 || byBranch[0].Branch != "旺角店" {
 		t.Fatalf("expected 1 transaction for 旺角店, got %+v (err=%v)", byBranch, err)
+	}
+}
+
+type ingestRTFunc func(*http.Request) (*http.Response, error)
+
+func (f ingestRTFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestZeroDigitNotificationSkipsLLM(t *testing.T) {
+	store := newTestStore(t)
+	mock := &mockLLM{res: &llm.ExtractResult{IsExpense: true, Amount: 100}}
+	p := NewPipeline(store, nil)
+	p.SetLLMFactory(func(_ domain.LLMSettings) (llm.Provider, error) { return mock, nil })
+
+	res, err := p.ProcessPush(context.Background(), PushInput{
+		App:   "BankApp",
+		Title: "Hello",
+		Body:  "Welcome back to your account",
+	})
+	if err != nil {
+		t.Fatalf("ProcessPush error: %v", err)
+	}
+	if res.Event.Status != domain.EventStatusSkipped {
+		t.Fatalf("expected skipped for zero-digit push, got %s", res.Event.Status)
+	}
+	if mock.calls != 0 {
+		t.Fatalf("expected LLM not called for zero-digit push, called %d times", mock.calls)
+	}
+}
+
+func TestRecordNaturalTextTriggersBudgetAlert(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	alertCh := make(chan notify.NotificationEvent, 1)
+	dispatcher := notify.NewDispatcher(store)
+	dispatcher.SetHTTPClient(&http.Client{
+		Transport: ingestRTFunc(func(r *http.Request) (*http.Response, error) {
+			var ev notify.NotificationEvent
+			_ = json.NewDecoder(r.Body).Decode(&ev)
+			if ev.Type == notify.EventBudgetAlert {
+				select {
+				case alertCh <- ev:
+				default:
+				}
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("ok")),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	})
+
+	if err := store.SaveSetting(ctx, "general", domain.GeneralSettings{
+		DefaultCurrency:      "USD",
+		Timezone:             "UTC",
+		MonthlyBudget:        100,
+		BudgetAlertThreshold: 80,
+	}); err != nil {
+		t.Fatalf("SaveSetting general: %v", err)
+	}
+	if err := store.CreateChannel(ctx, &domain.NotificationChannel{
+		Name:    "Budget Hook",
+		Type:    "webhook",
+		Enabled: true,
+		Events:  []string{notify.EventBudgetAlert},
+		Config:  domain.ChannelConfig{URL: "https://hook.test/budget-nl"},
+	}); err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+
+	p := NewPipeline(store, dispatcher)
+	tx, err := p.RecordNaturalText(ctx, "Lunch 95 USD", "manual")
+	if err != nil || tx == nil {
+		t.Fatalf("RecordNaturalText failed: tx=%+v err=%v", tx, err)
+	}
+
+	select {
+	case ev := <-alertCh:
+		if ev.Type != notify.EventBudgetAlert || !strings.Contains(ev.Title, "95%") {
+			t.Fatalf("unexpected budget alert event: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for budget_alert notification after RecordNaturalText")
+	}
+}
+
+type namedMockLLM struct {
+	name string
+	res  *llm.ExtractResult
+	err  error
+}
+
+func (m *namedMockLLM) Name() string { return m.name }
+func (m *namedMockLLM) ExtractExpense(_ context.Context, _ llm.ExtractRequest) (*llm.ExtractResult, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.res, nil
+}
+func (m *namedMockLLM) CompleteText(_ context.Context, _, _ string) (string, error) {
+	return "", m.err
+}
+
+func TestPerCategoryBudgetAlertAndFallbackProviderNameAndHistoricalDefault(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	alertCh := make(chan notify.NotificationEvent, 2)
+	dispatcher := notify.NewDispatcher(store)
+	dispatcher.SetHTTPClient(&http.Client{
+		Transport: ingestRTFunc(func(req *http.Request) (*http.Response, error) {
+			var ev notify.NotificationEvent
+			_ = json.NewDecoder(req.Body).Decode(&ev)
+			if ev.Type == notify.EventBudgetAlert {
+				alertCh <- ev
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	})
+
+	// Global budget = 0, but cat_food has budget = 100
+	_ = store.SaveSetting(ctx, "general", domain.GeneralSettings{
+		DefaultCurrency:      "USD",
+		Timezone:             "UTC",
+		MonthlyBudget:        0,
+		BudgetAlertThreshold: 80,
+	})
+	cats, _ := store.ListCategories(ctx)
+	for i := range cats {
+		if cats[i].ID == "cat_food" {
+			cats[i].BudgetMonthly = 100
+			_ = store.UpdateCategory(ctx, &cats[i])
+		}
+	}
+	_ = store.CreateChannel(ctx, &domain.NotificationChannel{
+		Name:    "Cat Budget Hook",
+		Type:    "webhook",
+		Enabled: true,
+		Events:  []string{notify.EventBudgetAlert},
+		Config:  domain.ChannelConfig{URL: "https://hook.test/cat-budget"},
+	})
+	// Seed historical merchant default for "Ramen Shop" -> cat_food
+	_ = store.CreateTransaction(ctx, &domain.Transaction{
+		TxType:     domain.TxTypeExpense,
+		Amount:     50,
+		Currency:   "USD",
+		Merchant:   "Ramen Shop",
+		CategoryID: "cat_food",
+		OccurredAt: time.Now().UTC(),
+		Source:     "manual",
+	})
+
+	// Simulate fallback provider switching name from "gemini:m" to "openai:backup" during ExtractExpense
+	p := NewPipeline(store, dispatcher)
+	primary := &namedMockLLM{name: "gemini:m", err: errors.New("429")}
+	backup := &namedMockLLM{
+		name: "openai:backup",
+		res: &llm.ExtractResult{
+			IsExpense:          true,
+			TxType:             "expense",
+			Confidence:         0.95,
+			Amount:             35,
+			Currency:           "USD",
+			Merchant:           "Ramen Shop",
+			Branch:             "Shibuya",
+			CategorySuggestion: "其他", // should fall back to historical cat_food!
+		},
+	}
+	p.SetLLMFactory(func(_ domain.LLMSettings) (llm.Provider, error) {
+		return llm.NewFallbackProvider(primary, backup), nil
+	})
+
+	res, err := p.ProcessPush(ctx, PushInput{App: "BankApp", Body: "Ramen Shop Shibuya 35 USD"})
+	if err != nil {
+		t.Fatalf("ProcessPush error: %v", err)
+	}
+	if res.Event.LLMProvider != "openai:backup" {
+		t.Fatalf("expected RawEvent.LLMProvider=openai:backup after fallback, got %q", res.Event.LLMProvider)
+	}
+	if res.Transaction == nil || res.Transaction.CategoryID != "cat_food" {
+		t.Fatalf("expected historical merchant default cat_food, got %+v", res.Transaction)
+	}
+
+	select {
+	case ev := <-alertCh:
+		if !strings.Contains(ev.Title, "分類預算") || !strings.Contains(ev.Title, "85%") {
+			t.Fatalf("unexpected category budget alert title: %q", ev.Title)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for per-category budget alert")
+	}
+}
+
+func TestPipelineAppliesRuleBeforeDedup(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Existing manual refund for normalized merchant "Amazon"
+	if err := store.CreateTransaction(ctx, &domain.Transaction{
+		TxType:     domain.TxTypeRefund,
+		Amount:     200,
+		Currency:   "USD",
+		Merchant:   "Amazon",
+		CategoryID: "cat_shopping",
+		OccurredAt: now,
+		Source:     "manual",
+	}); err != nil {
+		t.Fatalf("CreateTransaction: %v", err)
+	}
+	// Rule renames "AMZN MKT" -> "Amazon" and overrides tx_type -> refund
+	if err := store.CreateRule(ctx, &domain.Rule{
+		Name:      "Amazon Refund",
+		Scope:     "all",
+		RuleType:  "categorize",
+		Pattern:   "AMZN MKT",
+		MatchType: "contains",
+		Priority:  10,
+		Enabled:   true,
+		Action:    domain.RuleAction{Merchant: "Amazon", TxType: "refund", CategoryID: "cat_shopping"},
+	}); err != nil {
+		t.Fatalf("CreateRule: %v", err)
+	}
+	_ = store.SaveSetting(ctx, "dedup", domain.DedupSettings{PushEmailWindowMinutes: 60, EnableFuzzyMerchant: true})
+
+	p := NewPipeline(store, nil)
+	p.SetLLMFactory(func(_ domain.LLMSettings) (llm.Provider, error) {
+		return &namedMockLLM{
+			name: "mock",
+			res: &llm.ExtractResult{
+				IsExpense:  true,
+				TxType:     "expense",
+				Confidence: 0.9,
+				Amount:     200,
+				Currency:   "USD",
+				Merchant:   "AMZN MKT",
+				OccurredAt: now.Format(time.RFC3339),
+			},
+		}, nil
+	})
+
+	res, err := p.ProcessPush(ctx, PushInput{App: "Bank", Body: "AMZN MKT 200 USD"})
+	if err != nil {
+		t.Fatalf("ProcessPush error: %v", err)
+	}
+	if res.Event.Status != domain.EventStatusReconciled {
+		t.Fatalf("expected reconciled after rule rename/tx_type override, got status=%s reason=%s", res.Event.Status, res.Event.SkipReason)
+	}
+}
+
+func TestRecurringMonthEndClampAndBudgetCallback(t *testing.T) {
+	jan31 := time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)
+	r := domain.RecurringRule{Frequency: "monthly", DayOfMonth: 31}
+	nextFeb := computeNextRunDate(r, jan31)
+	if nextFeb != "2026-02-28" {
+		t.Fatalf("expected Jan 31 -> 2026-02-28, got %s", nextFeb)
+	}
+	feb28 := time.Date(2026, 2, 28, 0, 0, 0, 0, time.UTC)
+	nextMar := computeNextRunDate(r, feb28)
+	if nextMar != "2026-03-31" {
+		t.Fatalf("expected Feb 28 (day_of_month=31) -> 2026-03-31, got %s", nextMar)
+	}
+	mar31 := time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC)
+	nextApr := computeNextRunDate(r, mar31)
+	if nextApr != "2026-04-30" {
+		t.Fatalf("expected Mar 31 (day_of_month=31) -> 2026-04-30, got %s", nextApr)
+	}
+
+	store := newTestStore(t)
+	ctx := context.Background()
+	today := time.Now().UTC().Format("2006-01-02")
+	_ = store.CreateRecurringRule(ctx, &domain.RecurringRule{
+		Name:        "Rent",
+		TxType:      domain.TxTypeExpense,
+		Amount:      1000,
+		Currency:    "USD",
+		Merchant:    "Landlord",
+		CategoryID:  "cat_utilities",
+		Frequency:   "monthly",
+		DayOfMonth:  31,
+		NextRunDate: today,
+		Enabled:     true,
+	})
+	var hookTx *domain.Transaction
+	sched := NewRecurringScheduler(store, nil)
+	sched.SetOnTransactionCreated(func(_ context.Context, tx *domain.Transaction) {
+		hookTx = tx
+	})
+	n, err := sched.ProcessDue(ctx, time.Now().UTC())
+	if err != nil || n != 1 || hookTx == nil || hookTx.Merchant != "Landlord" {
+		t.Fatalf("expected recurring tx created and hook invoked, n=%d err=%v hookTx=%+v", n, err, hookTx)
 	}
 }

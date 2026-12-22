@@ -135,11 +135,22 @@ func maskChannel(ch domain.NotificationChannel) domain.NotificationChannel {
 	ch.Config.BotToken = maskSecret(ch.Config.BotToken)
 	ch.Config.SMTPPassword = maskSecret(ch.Config.SMTPPassword)
 	ch.Config.Secret = maskSecret(ch.Config.Secret)
+	if len(ch.Config.Params) > 0 {
+		cloned := make(map[string]string, len(ch.Config.Params))
+		for k, v := range ch.Config.Params {
+			cloned[k] = v
+		}
+		if strings.TrimSpace(cloned["custom_headers"]) != "" {
+			cloned["custom_headers"] = "***"
+		}
+		ch.Config.Params = cloned
+	}
 	return ch
 }
 
 func maskLLMSettings(v domain.LLMSettings) domain.LLMSettings {
 	v.APIKey = maskSecret(v.APIKey)
+	v.FallbackAPIKey = maskSecret(v.FallbackAPIKey)
 	return v
 }
 
@@ -226,6 +237,18 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		}
 		if ch.Config.Secret == "***" {
 			ch.Config.Secret = existing.Config.Secret
+		}
+		if ch.Config.Params != nil && ch.Config.Params["custom_headers"] == "***" {
+			params := make(map[string]string, len(ch.Config.Params))
+			for k, v := range ch.Config.Params {
+				params[k] = v
+			}
+			if existing.Config.Params != nil {
+				params["custom_headers"] = existing.Config.Params["custom_headers"]
+			} else {
+				delete(params, "custom_headers")
+			}
+			ch.Config.Params = params
 		}
 	}
 	if s.dispatcher != nil {

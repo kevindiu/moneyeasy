@@ -4,7 +4,6 @@ import (
 	"encoding/csv"
 	"fmt"
 	"github.com/go-chi/chi/v5"
-	"github.com/kevindiu/moneyeasy/internal/db"
 	"github.com/kevindiu/moneyeasy/internal/domain"
 	"github.com/kevindiu/moneyeasy/internal/ingest"
 	"github.com/kevindiu/moneyeasy/internal/ingest/csvimport"
@@ -141,25 +140,10 @@ func (s *Server) handleCSVCommit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExportTransactionsCSV(w http.ResponseWriter, r *http.Request) {
-	var general domain.GeneralSettings
-	_ = s.store.GetSetting(r.Context(), "general", &general)
-	loc := time.UTC
-	if general.Timezone != "" {
-		if l, err := time.LoadLocation(general.Timezone); err == nil {
-			loc = l
-		}
-	}
-
-	txs, err := s.store.ListTransactions(r.Context(), db.TransactionFilter{
-		Month:      strings.TrimSpace(r.URL.Query().Get("month")),
-		CategoryID: strings.TrimSpace(r.URL.Query().Get("category_id")),
-		Source:     strings.TrimSpace(r.URL.Query().Get("source")),
-		TxType:     strings.TrimSpace(r.URL.Query().Get("tx_type")),
-		Tag:        strings.TrimSpace(r.URL.Query().Get("tag")),
-		Query:      strings.TrimSpace(r.URL.Query().Get("q")),
-		Limit:      100000,
-		Location:   loc,
-	})
+	loc := s.userLocation(r)
+	f := parseTransactionFilter(r, loc)
+	f.Limit = 100000
+	txs, err := s.store.ListTransactions(r.Context(), f)
 	if err != nil {
 		handleStoreErr(w, err)
 		return

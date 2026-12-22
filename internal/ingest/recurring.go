@@ -17,10 +17,18 @@ type RecurringScheduler struct {
 	mu         sync.Mutex
 	store      *db.Store
 	dispatcher *notify.Dispatcher
+	onCreated  func(ctx context.Context, tx *domain.Transaction)
 }
 
 func NewRecurringScheduler(store *db.Store, dispatcher *notify.Dispatcher) *RecurringScheduler {
 	return &RecurringScheduler{store: store, dispatcher: dispatcher}
+}
+
+// SetOnTransactionCreated registers an optional hook (e.g. budget alert checks) invoked after each recurring tx is stored.
+func (s *RecurringScheduler) SetOnTransactionCreated(fn func(ctx context.Context, tx *domain.Transaction)) {
+	s.mu.Lock()
+	s.onCreated = fn
+	s.mu.Unlock()
 }
 
 // Start runs a background loop checking for due recurring transactions every 10 minutes.
@@ -115,6 +123,9 @@ func (s *RecurringScheduler) ProcessDue(ctx context.Context, now time.Time) (int
 				Transaction: tx,
 			})
 		}
+		if s.onCreated != nil {
+			s.onCreated(ctx, tx)
+		}
 		created++
 	}
 	return created, nil
@@ -140,8 +151,12 @@ func computeNextRunDate(r domain.RecurringRule, from time.Time) string {
 		if day < 1 {
 			day = base.Day()
 		}
-		if day > 28 {
-			day = 28
+		if day > 31 {
+			day = 31
+		}
+		lastDay := time.Date(nextMonthFirst.Year(), nextMonthFirst.Month()+1, 0, 0, 0, 0, 0, loc).Day()
+		if day > lastDay {
+			day = lastDay
 		}
 		return time.Date(nextMonthFirst.Year(), nextMonthFirst.Month(), day, 0, 0, 0, 0, loc).Format("2006-01-02")
 	}

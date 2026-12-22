@@ -19,17 +19,13 @@ import type {
   Transaction,
 } from '../types';
 
-const PASS_STORAGE_KEY = 'moneyeasy_app_password';
+const LEGACY_PASS_STORAGE_KEY = 'moneyeasy_app_password';
 
-export function getSavedPassword(): string {
-  return localStorage.getItem(PASS_STORAGE_KEY) || '';
-}
-
-export function setSavedPassword(pw: string) {
-  if (pw) {
-    localStorage.setItem(PASS_STORAGE_KEY, pw);
-  } else {
-    localStorage.removeItem(PASS_STORAGE_KEY);
+export function clearLegacySavedPassword() {
+  try {
+    localStorage.removeItem(LEGACY_PASS_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -44,12 +40,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!headers.has('Content-Type') && init.body && typeof init.body === 'string') {
     headers.set('Content-Type', 'application/json');
   }
-  const pw = getSavedPassword();
-  if (pw && !headers.has('X-App-Password')) {
-    headers.set('X-App-Password', pw);
-  }
 
-  const res = await fetch(`/api/v1${path}`, { ...init, headers });
+  const res = await fetch(`/api/v1${path}`, { ...init, headers, credentials: 'same-origin' });
   if (!res.ok) {
     if (res.status === 401 && path !== '/auth/verify' && unauthorizedHandler) {
       unauthorizedHandler();
@@ -72,6 +64,7 @@ export const api = {
   authStatus: () => request<{ password_required: boolean; authenticated: boolean }>('/auth/status'),
   authVerify: (password: string) =>
     request<{ ok: boolean }>('/auth/verify', { method: 'POST', body: JSON.stringify({ password }) }),
+  authLogout: () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
 
   getDashboard: (period: 'day' | 'week' | 'month' | 'year' = 'month', date?: string) => {
     const qs = new URLSearchParams();
@@ -80,18 +73,63 @@ export const api = {
     return request<DashboardSummary>(`/dashboard?${qs.toString()}`);
   },
 
-  listTransactions: (params: { month?: string; category_id?: string; source?: string; tx_type?: string; tag?: string; q?: string; limit?: number; offset?: number } = {}) => {
+  listTransactions: (params: {
+    month?: string;
+    from_date?: string;
+    to_date?: string;
+    category_id?: string;
+    payment_method?: string;
+    reconciled?: string;
+    source?: string;
+    tx_type?: string;
+    tag?: string;
+    q?: string;
+    sort?: string;
+    limit?: number;
+    offset?: number;
+  } = {}) => {
     const qs = new URLSearchParams();
     if (params.month) qs.set('month', params.month);
+    if (params.from_date) qs.set('from_date', params.from_date);
+    if (params.to_date) qs.set('to_date', params.to_date);
     if (params.category_id) qs.set('category_id', params.category_id);
+    if (params.payment_method) qs.set('payment_method', params.payment_method);
+    if (params.reconciled) qs.set('reconciled', params.reconciled);
     if (params.source) qs.set('source', params.source);
     if (params.tx_type) qs.set('tx_type', params.tx_type);
     if (params.tag) qs.set('tag', params.tag);
     if (params.q) qs.set('q', params.q);
+    if (params.sort) qs.set('sort', params.sort);
     if (params.limit) qs.set('limit', String(params.limit));
     if (params.offset) qs.set('offset', String(params.offset));
     const query = qs.toString();
     return request<Transaction[]>(`/transactions${query ? `?${query}` : ''}`);
+  },
+  getTransactionsSummary: (params: {
+    month?: string;
+    from_date?: string;
+    to_date?: string;
+    category_id?: string;
+    payment_method?: string;
+    reconciled?: string;
+    source?: string;
+    tx_type?: string;
+    tag?: string;
+    q?: string;
+  } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.month) qs.set('month', params.month);
+    if (params.from_date) qs.set('from_date', params.from_date);
+    if (params.to_date) qs.set('to_date', params.to_date);
+    if (params.category_id) qs.set('category_id', params.category_id);
+    if (params.payment_method) qs.set('payment_method', params.payment_method);
+    if (params.reconciled) qs.set('reconciled', params.reconciled);
+    if (params.source) qs.set('source', params.source);
+    if (params.tx_type) qs.set('tx_type', params.tx_type);
+    if (params.tag) qs.set('tag', params.tag);
+    if (params.q) qs.set('q', params.q);
+    const query = qs.toString();
+    return request<import('../types').TransactionSummary>(`/transactions/summary${query ? `?${query}` : ''}`);
   },
   createTransaction: (data: {
     tx_type?: string;
@@ -214,10 +252,7 @@ export const api = {
     fd.append('profile_id', profileId);
     fd.append('use_ai', useAI ? 'true' : 'false');
     fd.append('file', file);
-    const headers = new Headers();
-    const pw = getSavedPassword();
-    if (pw) headers.set('X-App-Password', pw);
-    const res = await fetch('/api/v1/csv/preview', { method: 'POST', headers, body: fd });
+    const res = await fetch('/api/v1/csv/preview', { method: 'POST', body: fd, credentials: 'same-origin' });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data?.error || `HTTP ${res.status}`);
@@ -237,10 +272,12 @@ export const api = {
       occurred_at: string;
       merchant: string;
       branch?: string;
+      tx_type?: string;
       amount: number;
       currency: string;
       payment_method: string;
       category_id: string;
+      tags?: string[];
       matched_transaction_id?: string;
       raw_line: string;
     }>;
@@ -250,19 +287,33 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  downloadTransactionsCSV: async (params: { month?: string; category_id?: string; source?: string; tx_type?: string; tag?: string; q?: string } = {}) => {
+  downloadTransactionsCSV: async (params: {
+    month?: string;
+    from_date?: string;
+    to_date?: string;
+    category_id?: string;
+    payment_method?: string;
+    reconciled?: string;
+    source?: string;
+    tx_type?: string;
+    tag?: string;
+    q?: string;
+    sort?: string;
+  } = {}) => {
     const qs = new URLSearchParams();
     if (params.month) qs.set('month', params.month);
+    if (params.from_date) qs.set('from_date', params.from_date);
+    if (params.to_date) qs.set('to_date', params.to_date);
     if (params.category_id) qs.set('category_id', params.category_id);
+    if (params.payment_method) qs.set('payment_method', params.payment_method);
+    if (params.reconciled) qs.set('reconciled', params.reconciled);
     if (params.source) qs.set('source', params.source);
     if (params.tx_type) qs.set('tx_type', params.tx_type);
     if (params.tag) qs.set('tag', params.tag);
     if (params.q) qs.set('q', params.q);
+    if (params.sort) qs.set('sort', params.sort);
     const q = qs.toString();
-    const headers = new Headers();
-    const pw = getSavedPassword();
-    if (pw) headers.set('X-App-Password', pw);
-    const res = await fetch(`/api/v1/transactions/export${q ? `?${q}` : ''}`, { headers });
+    const res = await fetch(`/api/v1/transactions/export${q ? `?${q}` : ''}`, { credentials: 'same-origin' });
     if (!res.ok) {
       throw new Error(`匯出失敗 (HTTP ${res.status})`);
     }
@@ -285,13 +336,13 @@ export const api = {
       payment_method: string;
     }>('/rules/test', { method: 'POST', body: JSON.stringify(payload) }),
 
-  testLLM: (cfg: LLMSettings, sampleText?: string) =>
+  testLLM: (cfg: LLMSettings, sampleText?: string, target?: 'primary' | 'fallback') =>
     request<{ ok: boolean; provider: string; latency_ms: number; result: unknown }>('/settings/llm/test', {
       method: 'POST',
-      body: JSON.stringify({ ...cfg, sample_text: sampleText }),
+      body: JSON.stringify({ ...cfg, sample_text: sampleText, target }),
     }),
 
-  listLLMModels: (cfg: { provider: string; api_key?: string; base_url?: string }) =>
+  listLLMModels: (cfg: { provider: string; api_key?: string; base_url?: string; slot?: 'primary' | 'fallback' }) =>
     request<{ provider: string; models: string[] }>('/settings/llm/models', {
       method: 'POST',
       body: JSON.stringify(cfg),
@@ -362,14 +413,12 @@ export const api = {
       body: JSON.stringify({ period, channel_ids, use_ai, ...filters }),
     }),
 
-  exportConfig: () => request<unknown>('/config/export'),
+  exportConfig: (includeSecrets = false) =>
+    request<unknown>(`/config/export${includeSecrets ? '?include_secrets=true' : ''}`),
   importConfig: (data: unknown) =>
     request<{ imported: boolean }>('/config/import', { method: 'POST', body: JSON.stringify(data) }),
   downloadDatabaseBackup: async (): Promise<void> => {
-    const headers = new Headers();
-    const pw = getSavedPassword();
-    if (pw) headers.set('X-App-Password', pw);
-    const res = await fetch('/api/v1/backup/database', { headers });
+    const res = await fetch('/api/v1/backup/database', { credentials: 'same-origin' });
     if (res.status === 401) {
       unauthorizedHandler?.();
       throw new Error('Unauthorized');
@@ -396,10 +445,7 @@ export const api = {
   detectCSVFile: async (file: File): Promise<import('../types').CSVDetectResult> => {
     const fd = new FormData();
     fd.append('file', file);
-    const headers = new Headers();
-    const pw = getSavedPassword();
-    if (pw) headers.set('X-App-Password', pw);
-    const res = await fetch('/api/v1/csv/detect', { method: 'POST', headers, body: fd });
+    const res = await fetch('/api/v1/csv/detect', { method: 'POST', body: fd, credentials: 'same-origin' });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data?.error || `HTTP ${res.status}`);

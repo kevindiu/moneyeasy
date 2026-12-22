@@ -68,15 +68,14 @@ func (s *Scheduler) CheckAndSend(ctx context.Context, now time.Time) {
 	}
 	localNow := now.In(loc)
 	reports := settings.Reports
-	dirty := false
+	var sentDailyKey, sentWeeklyKey, sentMonthlyKey string
 
 	if isScheduleDue(reports.Daily, "daily", localNow) {
 		key := schedulePeriodKey("daily", localNow)
 		if _, err := s.sendForConfig(ctx, "daily", reports.Daily, localNow); err != nil {
 			log.Printf("report: daily send error: %v", err)
 		} else {
-			reports.Daily.LastSentKey = key
-			dirty = true
+			sentDailyKey = key
 		}
 	}
 
@@ -85,8 +84,7 @@ func (s *Scheduler) CheckAndSend(ctx context.Context, now time.Time) {
 		if _, err := s.sendForConfig(ctx, "weekly", reports.Weekly, localNow); err != nil {
 			log.Printf("report: weekly send error: %v", err)
 		} else {
-			reports.Weekly.LastSentKey = key
-			dirty = true
+			sentWeeklyKey = key
 		}
 	}
 
@@ -95,13 +93,24 @@ func (s *Scheduler) CheckAndSend(ctx context.Context, now time.Time) {
 		if _, err := s.sendForConfig(ctx, "monthly", reports.Monthly, localNow); err != nil {
 			log.Printf("report: monthly send error: %v", err)
 		} else {
-			reports.Monthly.LastSentKey = key
-			dirty = true
+			sentMonthlyKey = key
 		}
 	}
 
-	if dirty {
-		_ = s.store.SaveSetting(ctx, "reports", reports)
+	if sentDailyKey != "" || sentWeeklyKey != "" || sentMonthlyKey != "" {
+		// Re-read latest report settings so concurrent UI edits are never clobbered.
+		latest := reports
+		_ = s.store.GetSetting(ctx, "reports", &latest)
+		if sentDailyKey != "" {
+			latest.Daily.LastSentKey = sentDailyKey
+		}
+		if sentWeeklyKey != "" {
+			latest.Weekly.LastSentKey = sentWeeklyKey
+		}
+		if sentMonthlyKey != "" {
+			latest.Monthly.LastSentKey = sentMonthlyKey
+		}
+		_ = s.store.SaveSetting(ctx, "reports", latest)
 	}
 }
 

@@ -21,6 +21,7 @@ type ParsedRow struct {
 	DateRaw    string    `json:"date_raw"`
 	OccurredAt time.Time `json:"occurred_at"`
 	Merchant   string    `json:"merchant"`
+	TxType     string    `json:"tx_type,omitempty"`
 	Amount     float64   `json:"amount"`
 	Currency   string    `json:"currency"`
 	RawLine    string    `json:"raw_line"`
@@ -133,6 +134,7 @@ func ParseCSV(raw []byte, profile domain.CSVProfile, loc *time.Location) ([]Pars
 
 		row := ParsedRow{
 			RowNumber: rowNum,
+			TxType:    domain.TxTypeExpense,
 			Currency:  currency,
 			RawLine:   rawLine,
 		}
@@ -161,17 +163,39 @@ func ParseCSV(raw []byte, profile domain.CSVProfile, loc *time.Location) ([]Pars
 		}
 
 		if strings.EqualFold(profile.SignMode, "negative_expense") {
-			if parsedAmt >= 0 {
+			if parsedAmt > 0 {
 				row.Skipped = true
-				row.SkipReason = "非負數支出（入帳/增值）"
+				row.TxType = domain.TxTypeIncome
+				row.Amount = parsedAmt
+				row.SkipReason = "非負數支出（入帳/增值，可手動改為匯入）"
+				if dt, err := parseCSVDate(dateRaw, loc); err == nil {
+					row.OccurredAt = dt.UTC()
+				}
+				rows = append(rows, row)
+				continue
+			}
+			if parsedAmt == 0 {
+				row.Skipped = true
+				row.SkipReason = "金額為 0"
 				rows = append(rows, row)
 				continue
 			}
 			parsedAmt = -parsedAmt
 		} else {
-			if parsedAmt <= 0 {
+			if parsedAmt < 0 {
 				row.Skipped = true
-				row.SkipReason = "金額為 0 或負數（退款/無支出）"
+				row.TxType = domain.TxTypeRefund
+				row.Amount = -parsedAmt
+				row.SkipReason = "負數金額（退款/回贈，可手動改為匯入）"
+				if dt, err := parseCSVDate(dateRaw, loc); err == nil {
+					row.OccurredAt = dt.UTC()
+				}
+				rows = append(rows, row)
+				continue
+			}
+			if parsedAmt == 0 {
+				row.Skipped = true
+				row.SkipReason = "金額為 0"
 				rows = append(rows, row)
 				continue
 			}

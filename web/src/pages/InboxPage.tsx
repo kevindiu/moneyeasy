@@ -179,6 +179,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
   const handleRescueClick = (ev: RawEvent) => {
     let parsed: {
+      tx_type?: string;
       amount?: number;
       currency?: string;
       merchant?: string;
@@ -194,12 +195,18 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         // ignore
       }
     }
+    const rawType = (parsed.tx_type || '').toLowerCase().trim();
+    const txType =
+      rawType === 'income' || rawType === 'refund' || rawType === 'transfer' || rawType === 'expense'
+        ? rawType
+        : 'expense';
     const matchedCat = categories.find(
       (c) =>
         parsed.category_suggestion &&
         c.name.toLowerCase() === parsed.category_suggestion.toLowerCase(),
     );
     onRescueEvent(ev, {
+      tx_type: txType,
       amount: parsed.amount || undefined,
       currency: parsed.currency || defaultCurrency,
       merchant: parsed.merchant || '',

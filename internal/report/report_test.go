@@ -230,3 +230,69 @@ func TestReportCustomRangeFiltersAndRichInsights(t *testing.T) {
 		t.Fatalf("expected only Flight Ticket (250), got total=%.2f count=%d", filtered.TotalAmount, filtered.TransactionCount)
 	}
 }
+
+func TestSchedulerDoesNotOverwriteConcurrentReportSettings(t *testing.T) {
+	store, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+
+	ch := &domain.NotificationChannel{
+		Name:    "Hook",
+		Type:    "webhook",
+		Enabled: true,
+		Config:  domain.ChannelConfig{URL: "https://hook.test/race"},
+	}
+	if err := store.CreateChannel(ctx, ch); err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+	_ = store.SaveSetting(ctx, "general", domain.GeneralSettings{
+		DefaultCurrency: "USD",
+		Timezone:        "UTC",
+	})
+	_ = store.SaveSetting(ctx, "reports", domain.ReportSettings{
+		Daily: domain.ReportScheduleConfig{
+			Enabled:    true,
+			Time:       "20:00",
+			ChannelIDs: []string{ch.ID},
+		},
+		Weekly: domain.ReportScheduleConfig{
+			Enabled: false,
+			Time:    "21:00",
+		},
+	})
+
+	dispatcher := notify.NewDispatcher(store)
+	dispatcher.SetHTTPClient(&http.Client{
+		Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+			// Simulate a concurrent UI update to weekly report settings while daily dispatch is in flight.
+			var cur domain.ReportSettings
+			_ = store.GetSetting(ctx, "reports", &cur)
+			cur.Weekly.Enabled = true
+			cur.Weekly.Time = "19:30"
+			_ = store.SaveSetting(ctx, "reports", cur)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("ok")),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	})
+
+	sched := NewScheduler(store, dispatcher)
+	now := time.Date(2026, 12, 1, 20, 5, 0, 0, time.UTC)
+	sched.CheckAndSend(ctx, now)
+
+	var after domain.ReportSettings
+	if err := store.GetSetting(ctx, "reports", &after); err != nil {
+		t.Fatalf("GetSetting reports: %v", err)
+	}
+	if after.Daily.LastSentKey != "2026-12-01" {
+		t.Fatalf("expected Daily.LastSentKey=2026-12-01, got %q", after.Daily.LastSentKey)
+	}
+	if !after.Weekly.Enabled || after.Weekly.Time != "19:30" {
+		t.Fatalf("expected concurrent weekly edit preserved, got %+v", after.Weekly)
+	}
+}

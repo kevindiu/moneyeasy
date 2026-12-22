@@ -176,6 +176,11 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       if (res.category_id) setCategoryId(res.category_id);
       if (res.payment_method) setPaymentMethod(res.payment_method);
       if (res.occurred_at) setOccurredAt(toLocalDateTimeInput(res.occurred_at));
+      if (res.tags && res.tags.length > 0) {
+        const cur = tagsText.split(',').map((s) => s.trim().replace(/^#/, '')).filter(Boolean);
+        const merged = Array.from(new Set([...cur, ...res.tags.map((s) => s.trim().replace(/^#/, '')).filter(Boolean)]));
+        setTagsText(merged.join(', '));
+      }
       setParseMsg(
         res.used_llm
           ? tr('✨ 已用 AI 解析並填好表格', '✨ Parsed and filled with AI', '✨ AIで解析して入力しました')

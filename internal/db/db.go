@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/kevindiu/moneyeasy/internal/domain"
@@ -22,6 +23,14 @@ var ErrNotFound = errors.New("not found")
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
+
+// sqlExecutor is satisfied by both *sql.DB and *sql.Tx so helpers can run safely inside a transaction
+// without deadlocking on the single-connection SQLite pool.
+type sqlExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
 
 // Store wraps the SQLite database connection and provides persistence helpers.
 type Store struct {
@@ -40,7 +49,7 @@ func Open(dbPath string) (*Store, error) {
 	dsn := dbPath
 	if dbPath != ":memory:" {
 		sep := "?"
-		if len(dbPath) > 0 && (dbPath[len(dbPath)-1] == '?' || filepath.Ext(dbPath) != "" && false) {
+		if strings.Contains(dbPath, "?") {
 			sep = "&"
 		}
 		dsn = dbPath + sep + "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
@@ -242,6 +251,7 @@ func (s *Store) seedDefaults(ctx context.Context) error {
 		PushEmailWindowMinutes: 15,
 		CSVWindowDays:          3,
 		EnableFuzzyMerchant:    true,
+		EventRetentionDays:     90,
 	}); err != nil {
 		return err
 	}

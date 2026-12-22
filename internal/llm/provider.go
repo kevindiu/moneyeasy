@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -12,45 +14,20 @@ import (
 	"github.com/kevindiu/moneyeasy/internal/domain"
 )
 
-const DefaultExtractionSystemPrompt = `You are an expense extraction assistant for a personal finance app.
-Analyze the incoming notification/email text and determine whether it represents an actual financial transaction (expense, refund, income, or transfer).
-Promotions, coupons, OTPs, login alerts, balance top-ups/recharges (unless explicitly configured otherwise), or marketing messages are NOT transactions (is_expense=false).
+const DefaultExtractionSystemPrompt = `Extract financial transactions (expense/refund/income/transfer) from notifications/emails. Non-transactions (promos, coupons, OTPs, login alerts, marketing, top-ups unless specified) -> is_expense=false.
 
-Default currency: {{default_currency}}
-User timezone: {{timezone}}
-Allowed categories (pick the best match): [{{categories}}]
-Known payment methods: [{{payment_methods}}]
+Currency: {{default_currency}} | TZ: {{timezone}}
+Categories: [{{categories}}]
+Payment methods: [{{payment_methods}}]
+Custom: {{custom_instructions}}
 
-User custom instructions:
-{{custom_instructions}}
+Split brand ("merchant") from branch/location/store# ("branch"), even without spaces:
+- "7-Eleven 旺角店" -> merchant:"7-Eleven", branch:"旺角店"
+- "セブン-イレブン渋谷駅前店" -> merchant:"セブン-イレブン", branch:"渋谷駅前店"
+- "STARBUCKS - CENTRAL" -> merchant:"Starbucks", branch:"Central"
 
-Merchant & Branch Separation Rules (IMPORTANT):
-- Always separate the chain/brand/store name ("merchant") from the branch, outlet, location, or store number ("branch") so transactions from different branches of the same brand share the exact same "merchant".
-- NEVER leave the branch/location suffix inside "merchant" once separated.
-- This applies whether or not there is a space between the brand and branch (e.g. Japanese/Chinese concatenated store names, bank statement codes, parentheses, or dashes).
-- Examples:
-  * "7-Eleven 旺角店" or "7-ELEVEN (MONG KOK)" -> "merchant": "7-Eleven", "branch": "旺角店" / "Mong Kok"
-  * "7仔 銅鑼灣分店" -> "merchant": "7仔", "branch": "銅鑼灣分店"
-  * "セブン-イレブン渋谷駅前店" or "セブン-イレブン 渋谷駅前店" -> "merchant": "セブン-イレブン", "branch": "渋谷駅前店"
-  * "ファミリーマート新宿南口店" -> "merchant": "ファミリーマート", "branch": "新宿南口店"
-  * "STARBUCKS COFFEE - CENTRAL" -> "merchant": "Starbucks", "branch": "Central"
-  * "McDonald's #1234" -> "merchant": "McDonald's", "branch": "#1234"
-  * "Apple.com/bill" (no branch) -> "merchant": "Apple", "branch": ""
-
-Return ONLY a compact single-line JSON object (no markdown fences, no extra whitespace) matching this schema:
-{
-  "is_expense": boolean (true if this is a recordable expense, refund, income, or transfer),
-  "tx_type": string ("expense", "income", "refund", or "transfer"; default "expense"),
-  "confidence": number (0.0 to 1.0),
-  "amount": number (positive numeric amount, 0 if not recordable),
-  "currency": string (3-letter ISO code like "JPY", "HKD", "USD", "TWD"),
-  "merchant": string (normalized brand, store, payer, or payee name ONLY — without branch/location suffix; empty if unknown),
-  "branch": string (branch, store location, outlet, or store number if present; empty string if none),
-  "occurred_at": string (ISO-8601 / RFC3339 timestamp with timezone if known, otherwise empty string),
-  "payment_method": string (best match from known payment methods or app name),
-  "category_suggestion": string (one of the allowed categories),
-  "reason": string (empty string "" when is_expense=true and confidence>=0.7; otherwise a concise 3-8 word reason)
-}`
+Return ONLY compact single-line JSON (no markdown):
+{"is_expense":bool,"tx_type":"expense"|"income"|"refund"|"transfer","confidence":0-1,"amount":number,"currency":"ISO3","merchant":"brand only","branch":"location or empty","occurred_at":"RFC3339 or empty","payment_method":"string","category_suggestion":"allowed category","reason":"empty if is_expense&&confidence>=0.7 else 3-8 words"}`
 
 const DefaultReportSystemPrompt = `你係一位簡潔貼地嘅個人理財助手，用繁體中文／廣東話寫 2 至 3 點消費總結同實用建議（每點用「• 」開頭，總字數 120 字以內，唔好用任何 Markdown 符號例如 **、# 或反引號）。`
 
@@ -226,9 +203,8 @@ func init() {
 	})
 }
 
-// NewProvider constructs an LLM provider from runtime settings via the provider registry.
-func NewProvider(cfg domain.LLMSettings) (Provider, error) {
-	id := strings.ToLower(strings.TrimSpace(cfg.Provider))
+func newSingleProvider(providerID, model, apiKey, baseURL string) (Provider, error) {
+	id := strings.ToLower(strings.TrimSpace(providerID))
 	if id == "" {
 		id = "gemini"
 	}
@@ -236,14 +212,61 @@ func NewProvider(cfg domain.LLMSettings) (Provider, error) {
 	rp, ok := providerReg[id]
 	providerRegMu.RUnlock()
 	if !ok {
-		return nil, fmt.Errorf("unsupported llm provider: %s", cfg.Provider)
+		return nil, fmt.Errorf("unsupported llm provider: %s", providerID)
 	}
-	return rp.factory(cfg)
+	return rp.factory(domain.LLMSettings{
+		Provider: id,
+		Model:    model,
+		APIKey:   apiKey,
+		BaseURL:  baseURL,
+	})
+}
+
+func applySingleEnvFallback(providerID, apiKey string) string {
+	if apiKey != "" {
+		return apiKey
+	}
+	id := strings.ToLower(strings.TrimSpace(providerID))
+	if id == "" {
+		id = "gemini"
+	}
+	providerRegMu.RLock()
+	rp, ok := providerReg[id]
+	providerRegMu.RUnlock()
+	if ok && rp.meta.EnvVar != "" {
+		if v := os.Getenv(rp.meta.EnvVar); v != "" {
+			return v
+		}
+	}
+	return apiKey
+}
+
+// NewProvider constructs an LLM provider from runtime settings via the provider registry.
+// When FallbackEnabled is true and FallbackProvider is configured, returns a fallback wrapper
+// (or whichever side can be initialized if only one side is valid).
+func NewProvider(cfg domain.LLMSettings) (Provider, error) {
+	primary, primaryErr := newSingleProvider(cfg.Provider, cfg.Model, cfg.APIKey, cfg.BaseURL)
+	if !cfg.FallbackEnabled || strings.TrimSpace(cfg.FallbackProvider) == "" {
+		return primary, primaryErr
+	}
+	fb, fbErr := newSingleProvider(cfg.FallbackProvider, cfg.FallbackModel, cfg.FallbackAPIKey, cfg.FallbackBaseURL)
+	if primaryErr != nil && fbErr != nil {
+		return nil, fmt.Errorf("primary (%s): %v; fallback (%s): %w", cfg.Provider, primaryErr, cfg.FallbackProvider, fbErr)
+	}
+	if primaryErr != nil {
+		log.Printf("llm: primary provider (%s) unavailable (%v), using fallback (%s)", cfg.Provider, primaryErr, cfg.FallbackProvider)
+		return fb, nil
+	}
+	if fbErr != nil {
+		log.Printf("llm: fallback provider (%s) unavailable (%v), continuing with primary (%s)", cfg.FallbackProvider, fbErr, cfg.Provider)
+		return primary, nil
+	}
+	return NewFallbackProvider(primary, fb), nil
 }
 
 // ListModels dynamically fetches the available models from the configured provider.
 func ListModels(ctx context.Context, cfg domain.LLMSettings) ([]string, error) {
-	p, err := NewProvider(cfg)
+	p, err := newSingleProvider(cfg.Provider, cfg.Model, cfg.APIKey, cfg.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -254,22 +277,11 @@ func ListModels(ctx context.Context, cfg domain.LLMSettings) ([]string, error) {
 	return lister.ListModels(ctx)
 }
 
-// ApplyEnvFallback fills empty APIKey from the registered provider's environment variable.
+// ApplyEnvFallback fills empty APIKey (and FallbackAPIKey when enabled) from each registered provider's environment variable.
 func ApplyEnvFallback(cfg domain.LLMSettings) domain.LLMSettings {
-	if cfg.APIKey != "" {
-		return cfg
-	}
-	id := strings.ToLower(strings.TrimSpace(cfg.Provider))
-	if id == "" {
-		id = "gemini"
-	}
-	providerRegMu.RLock()
-	rp, ok := providerReg[id]
-	providerRegMu.RUnlock()
-	if ok && rp.meta.EnvVar != "" {
-		if v := os.Getenv(rp.meta.EnvVar); v != "" {
-			cfg.APIKey = v
-		}
+	cfg.APIKey = applySingleEnvFallback(cfg.Provider, cfg.APIKey)
+	if cfg.FallbackEnabled && strings.TrimSpace(cfg.FallbackProvider) != "" {
+		cfg.FallbackAPIKey = applySingleEnvFallback(cfg.FallbackProvider, cfg.FallbackAPIKey)
 	}
 	return cfg
 }
@@ -338,6 +350,28 @@ func BuildCSVCategorizePrompt(tmpl string, categories []string) string {
 	return out
 }
 
+var (
+	longURLRe    = regexp.MustCompile(`https?://\S{40,}`)
+	multiBlankRe = regexp.MustCompile(`\n{3,}`)
+)
+
+const maxPromptBodyRunes = 1800
+
+func cleanAndTruncateBody(s string, maxRunes int) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = longURLRe.ReplaceAllString(s, "[url]")
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = strings.Join(strings.Fields(line), " ")
+	}
+	s = strings.TrimSpace(multiBlankRe.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
+	runes := []rune(s)
+	if maxRunes > 0 && len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes])) + "…"
+	}
+	return s
+}
+
 // BuildUserPrompt formats the incoming event payload for the LLM without duplicating Body/RawText.
 func BuildUserPrompt(req ExtractRequest) string {
 	recv := req.ReceivedAt
@@ -367,7 +401,7 @@ func BuildUserPrompt(req ExtractRequest) string {
 	rawHasExtra := raw != "" && !isRedundantRawText(raw, req.AppName, title, body)
 	if rawHasExtra && (title != "" || body != "") {
 		b.WriteString("\nText: ")
-		b.WriteString(raw)
+		b.WriteString(cleanAndTruncateBody(raw, maxPromptBodyRunes))
 		return b.String()
 	}
 	if title != "" {
@@ -376,11 +410,11 @@ func BuildUserPrompt(req ExtractRequest) string {
 	}
 	if body != "" {
 		b.WriteString("\nBody: ")
-		b.WriteString(body)
+		b.WriteString(cleanAndTruncateBody(body, maxPromptBodyRunes))
 	}
 	if title == "" && body == "" && raw != "" {
 		b.WriteString("\nText: ")
-		b.WriteString(raw)
+		b.WriteString(cleanAndTruncateBody(raw, maxPromptBodyRunes))
 	}
 	return b.String()
 }

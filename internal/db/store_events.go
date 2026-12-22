@@ -217,3 +217,16 @@ func (s *Store) FindRecentEventByHash(ctx context.Context, excludeID, hash strin
 	}
 	return &ev, nil
 }
+
+// PruneOldRawEvents deletes terminal raw_events older than olderThan while preserving pending and needs_review items.
+func (s *Store) PruneOldRawEvents(ctx context.Context, olderThan time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `
+		DELETE FROM raw_events
+		WHERE created_at < ? AND status IN ('recorded', 'reconciled', 'skipped', 'duplicate')`,
+		olderThan.UTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

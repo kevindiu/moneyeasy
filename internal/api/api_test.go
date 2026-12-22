@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/kevindiu/moneyeasy/internal/ingest"
 	"github.com/kevindiu/moneyeasy/internal/ingest/csvimport"
 	"github.com/kevindiu/moneyeasy/internal/llm"
+	"github.com/kevindiu/moneyeasy/internal/notify"
 )
 
 type apiMockLLM struct{}
@@ -499,5 +501,364 @@ func TestTransactionTypesAndRegionPresets(t *testing.T) {
 	}
 	if cd := recBackup.Header().Get("Content-Disposition"); !strings.Contains(cd, ".db") {
 		t.Fatalf("expected .db Content-Disposition, got %q", cd)
+	}
+}
+
+type apiRTFunc func(*http.Request) (*http.Response, error)
+
+func (f apiRTFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCookieAuthLogoutAndRateLimiting(t *testing.T) {
+	store, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	srv := NewServer(store, ingest.NewPipeline(store, nil), nil, "super-secret")
+	handler := srv.Router("")
+
+	// 1. Repeated uncredentialed /auth/status calls must NOT trigger 429.
+	for i := 0; i < 20; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/status", nil)
+		req.RemoteAddr = "192.0.2.10:12345"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"authenticated":false`) {
+			t.Fatalf("iter %d expected 200 authenticated=false, got %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Verify login sets HttpOnly SameSite=Strict session cookie.
+	reqLogin := httptest.NewRequest(http.MethodPost, "/api/v1/auth/verify", bytes.NewBufferString(`{"password":"super-secret"}`))
+	reqLogin.RemoteAddr = "192.0.2.10:12345"
+	recLogin := httptest.NewRecorder()
+	handler.ServeHTTP(recLogin, reqLogin)
+	if recLogin.Code != http.StatusOK {
+		t.Fatalf("expected 200 on login, got %d %s", recLogin.Code, recLogin.Body.String())
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range recLogin.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			sessionCookie = c
+			break
+		}
+	}
+	if sessionCookie == nil || !sessionCookie.HttpOnly || sessionCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("expected HttpOnly SameSite=Strict session cookie, got %+v", sessionCookie)
+	}
+
+	// 3. Session cookie grants access to protected route.
+	reqDash := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard", nil)
+	reqDash.RemoteAddr = "192.0.2.10:12345"
+	reqDash.AddCookie(sessionCookie)
+	recDash := httptest.NewRecorder()
+	handler.ServeHTTP(recDash, reqDash)
+	if recDash.Code != http.StatusOK {
+		t.Fatalf("expected 200 on dashboard with session cookie, got %d %s", recDash.Code, recDash.Body.String())
+	}
+
+	// 4. Logout clears the cookie.
+	reqLogout := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	reqLogout.RemoteAddr = "192.0.2.10:12345"
+	recLogout := httptest.NewRecorder()
+	handler.ServeHTTP(recLogout, reqLogout)
+	if recLogout.Code != http.StatusOK {
+		t.Fatalf("expected 200 on logout, got %d", recLogout.Code)
+	}
+	var cleared *http.Cookie
+	for _, c := range recLogout.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			cleared = c
+			break
+		}
+	}
+	if cleared == nil || cleared.MaxAge >= 0 {
+		t.Fatalf("expected cleared session cookie with MaxAge < 0, got %+v", cleared)
+	}
+
+	// 5. 15 failed X-App-Password attempts with spoofed X-Forwarded-For trigger 429 on 16th attempt (even with correct password).
+	for i := 0; i < 15; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard", nil)
+		req.RemoteAddr = "192.0.2.50:22222"
+		req.Header.Set("X-Forwarded-For", "198.51.100."+string(rune('1'+i%9)))
+		req.Header.Set("X-App-Password", "wrong")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d expected 401, got %d", i+1, rec.Code)
+		}
+	}
+
+	// 16th attempt on /api/v1/dashboard with CORRECT header password -> 429.
+	reqBlockedDash := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard", nil)
+	reqBlockedDash.RemoteAddr = "192.0.2.50:22222"
+	reqBlockedDash.Header.Set("X-Forwarded-For", "203.0.113.99")
+	reqBlockedDash.Header.Set("X-App-Password", "super-secret")
+	recBlockedDash := httptest.NewRecorder()
+	handler.ServeHTTP(recBlockedDash, reqBlockedDash)
+	if recBlockedDash.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on rate-limited dashboard even with right header password, got %d", recBlockedDash.Code)
+	}
+
+	// 16th attempt on /api/v1/auth/status with CORRECT header password -> 429.
+	reqBlockedStatus := httptest.NewRequest(http.MethodGet, "/api/v1/auth/status", nil)
+	reqBlockedStatus.RemoteAddr = "192.0.2.50:22222"
+	reqBlockedStatus.Header.Set("X-Forwarded-For", "203.0.113.100")
+	reqBlockedStatus.Header.Set("X-App-Password", "super-secret")
+	recBlockedStatus := httptest.NewRecorder()
+	handler.ServeHTTP(recBlockedStatus, reqBlockedStatus)
+	if recBlockedStatus.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on rate-limited auth/status even with right header password, got %d", recBlockedStatus.Code)
+	}
+
+	// Previously issued valid session cookie still works from the rate-limited IP.
+	reqCookieStillOK := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard", nil)
+	reqCookieStillOK.RemoteAddr = "192.0.2.50:22222"
+	reqCookieStillOK.AddCookie(sessionCookie)
+	recCookieStillOK := httptest.NewRecorder()
+	handler.ServeHTTP(recCookieStillOK, reqCookieStillOK)
+	if recCookieStillOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid session cookie despite header rate limit, got %d", recCookieStillOK.Code)
+	}
+}
+
+func TestConfigExportMasksSecretsByDefaultAndChannelCustomHeaders(t *testing.T) {
+	srv, handler, apiKey := newTestAPIServer(t)
+	ctx := context.Background()
+
+	ch := &domain.NotificationChannel{
+		Name:    "Secure Hook",
+		Type:    "webhook",
+		Enabled: true,
+		Events:  []string{notify.EventExpenseRecorded},
+		Config: domain.ChannelConfig{
+			URL:      "https://hook.test/secure",
+			BotToken: "secret-bot",
+			Secret:   "secret-hmac",
+			Params:   map[string]string{"custom_headers": "Authorization: Bearer tok", "extra": "visible"},
+		},
+	}
+	if err := srv.store.CreateChannel(ctx, ch); err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+	_ = srv.store.SaveSetting(ctx, "llm", domain.LLMSettings{
+		Provider:         "gemini",
+		Model:            "m",
+		APIKey:           "secret-llm",
+		FallbackEnabled:  true,
+		FallbackProvider: "openai",
+		FallbackModel:    "gpt-m",
+		FallbackAPIKey:   "secret-fallback-llm",
+	})
+	_ = srv.store.SaveSetting(ctx, "email", domain.EmailSettings{IMAPHost: "imap.test", IMAPPassword: "secret-imap"})
+
+	// 1. GET /channels masks custom_headers to "***".
+	reqList := httptest.NewRequest(http.MethodGet, "/api/v1/channels", nil)
+	recList := httptest.NewRecorder()
+	handler.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK || strings.Contains(recList.Body.String(), "Bearer tok") || !strings.Contains(recList.Body.String(), `"custom_headers":"***"`) {
+		t.Fatalf("expected custom_headers masked in GET /channels, got %d %s", recList.Code, recList.Body.String())
+	}
+
+	// 1b. GET /settings masks both APIKey and FallbackAPIKey; PUT /settings/llm preserves both when "***".
+	reqSett := httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil)
+	recSett := httptest.NewRecorder()
+	handler.ServeHTTP(recSett, reqSett)
+	if recSett.Code != http.StatusOK || strings.Contains(recSett.Body.String(), "secret-llm") || strings.Contains(recSett.Body.String(), "secret-fallback-llm") || !strings.Contains(recSett.Body.String(), `"fallback_api_key":"***"`) {
+		t.Fatalf("expected fallback_api_key masked in GET /settings, got %d %s", recSett.Code, recSett.Body.String())
+	}
+	putLLM := `{"provider":"gemini","model":"m2","api_key":"***","fallback_enabled":true,"fallback_provider":"openai","fallback_model":"gpt-m2","fallback_api_key":"***"}`
+	reqPutLLM := httptest.NewRequest(http.MethodPut, "/api/v1/settings/llm", bytes.NewBufferString(putLLM))
+	reqPutLLM.Header.Set("Content-Type", "application/json")
+	recPutLLM := httptest.NewRecorder()
+	handler.ServeHTTP(recPutLLM, reqPutLLM)
+	if recPutLLM.Code != http.StatusOK {
+		t.Fatalf("expected 200 on PUT /settings/llm, got %d %s", recPutLLM.Code, recPutLLM.Body.String())
+	}
+	var savedLLM domain.LLMSettings
+	_ = srv.store.GetSetting(ctx, "llm", &savedLLM)
+	if savedLLM.APIKey != "secret-llm" || savedLLM.FallbackAPIKey != "secret-fallback-llm" || savedLLM.FallbackModel != "gpt-m2" {
+		t.Fatalf("expected both LLM keys preserved on masked PUT, got %+v", savedLLM)
+	}
+
+	// 1c. ImportConfig preserves masked FallbackAPIKey.
+	impPayload := domain.ConfigExport{
+		Settings: domain.AllSettings{
+			LLM: domain.LLMSettings{
+				Provider:         "gemini",
+				Model:            "m3",
+				APIKey:           "***",
+				FallbackEnabled:  true,
+				FallbackProvider: "openai",
+				FallbackModel:    "gpt-m3",
+				FallbackAPIKey:   "***",
+			},
+		},
+	}
+	if err := srv.store.ImportConfig(ctx, &impPayload); err != nil {
+		t.Fatalf("ImportConfig: %v", err)
+	}
+	var importedLLM domain.LLMSettings
+	_ = srv.store.GetSetting(ctx, "llm", &importedLLM)
+	if importedLLM.APIKey != "secret-llm" || importedLLM.FallbackAPIKey != "secret-fallback-llm" || importedLLM.FallbackModel != "gpt-m3" {
+		t.Fatalf("expected both LLM keys preserved on ImportConfig, got %+v", importedLLM)
+	}
+
+	// 2. PUT /channels/{id} with custom_headers="***" preserves original header in DB.
+	updPayload := `{"name":"Secure Hook 2","type":"webhook","enabled":true,"events":["expense.recorded"],"config":{"url":"https://hook.test/secure","bot_token":"***","secret":"***","params":{"custom_headers":"***","extra":"updated"}}}`
+	reqUpd := httptest.NewRequest(http.MethodPut, "/api/v1/channels/"+ch.ID, bytes.NewBufferString(updPayload))
+	reqUpd.Header.Set("Content-Type", "application/json")
+	recUpd := httptest.NewRecorder()
+	handler.ServeHTTP(recUpd, reqUpd)
+	if recUpd.Code != http.StatusOK {
+		t.Fatalf("expected 200 on PUT /channels, got %d %s", recUpd.Code, recUpd.Body.String())
+	}
+	reloaded, err := srv.store.GetChannel(ctx, ch.ID)
+	if err != nil {
+		t.Fatalf("GetChannel: %v", err)
+	}
+	if reloaded.Config.Params["custom_headers"] != "Authorization: Bearer tok" || reloaded.Config.Params["extra"] != "updated" {
+		t.Fatalf("expected custom_headers preserved on masked update, got %+v", reloaded.Config.Params)
+	}
+
+	// 3. GET /config/export masks all secrets by default.
+	reqExp := httptest.NewRequest(http.MethodGet, "/api/v1/config/export", nil)
+	recExp := httptest.NewRecorder()
+	handler.ServeHTTP(recExp, reqExp)
+	bodyMasked := recExp.Body.String()
+	if recExp.Code != http.StatusOK {
+		t.Fatalf("expected 200 on config/export, got %d %s", recExp.Code, bodyMasked)
+	}
+	for _, secret := range []string{"secret-bot", "secret-hmac", "Bearer tok", "secret-llm", "secret-fallback-llm", "secret-imap", apiKey} {
+		if strings.Contains(bodyMasked, secret) {
+			t.Fatalf("expected secret %q masked in default config export", secret)
+		}
+	}
+
+	// 4. GET /config/export?include_secrets=true returns unmasked secrets.
+	reqExpRaw := httptest.NewRequest(http.MethodGet, "/api/v1/config/export?include_secrets=true", nil)
+	recExpRaw := httptest.NewRecorder()
+	handler.ServeHTTP(recExpRaw, reqExpRaw)
+	bodyRaw := recExpRaw.Body.String()
+	if recExpRaw.Code != http.StatusOK {
+		t.Fatalf("expected 200 on config/export?include_secrets=true, got %d", recExpRaw.Code)
+	}
+	for _, secret := range []string{"secret-bot", "secret-hmac", "Bearer tok", "secret-llm", "secret-fallback-llm", "secret-imap", apiKey} {
+		if !strings.Contains(bodyRaw, secret) {
+			t.Fatalf("expected secret %q present when include_secrets=true", secret)
+		}
+	}
+}
+
+func TestManualTransactionTriggersBudgetAlert(t *testing.T) {
+	store, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+
+	alertCh := make(chan notify.NotificationEvent, 1)
+	dispatcher := notify.NewDispatcher(store)
+	dispatcher.SetHTTPClient(&http.Client{
+		Transport: apiRTFunc(func(r *http.Request) (*http.Response, error) {
+			var ev notify.NotificationEvent
+			_ = json.NewDecoder(r.Body).Decode(&ev)
+			if ev.Type == notify.EventBudgetAlert {
+				select {
+				case alertCh <- ev:
+				default:
+				}
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("ok")),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	})
+
+	if err := store.SaveSetting(ctx, "general", domain.GeneralSettings{
+		DefaultCurrency:      "USD",
+		Timezone:             "UTC",
+		MonthlyBudget:        100,
+		BudgetAlertThreshold: 80,
+	}); err != nil {
+		t.Fatalf("SaveSetting general: %v", err)
+	}
+	if err := store.CreateChannel(ctx, &domain.NotificationChannel{
+		Name:    "Budget Webhook",
+		Type:    "webhook",
+		Enabled: true,
+		Events:  []string{notify.EventBudgetAlert},
+		Config:  domain.ChannelConfig{URL: "https://hook.test/budget"},
+	}); err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+
+	p := ingest.NewPipeline(store, dispatcher)
+	srv := NewServer(store, p, dispatcher, "")
+	handler := srv.Router("")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/transactions", bytes.NewBufferString(`{"tx_type":"expense","amount":90,"currency":"USD","merchant":"Groceries","category_id":"cat_food"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating manual tx, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	select {
+	case ev := <-alertCh:
+		if ev.Type != notify.EventBudgetAlert || !strings.Contains(ev.Title, "90%") {
+			t.Fatalf("unexpected budget alert event: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for budget_alert notification after manual transaction")
+	}
+}
+
+func TestTransactionsSummaryAndExtendedFilters(t *testing.T) {
+	store, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+
+	_ = store.CreateTransaction(ctx, &domain.Transaction{TxType: domain.TxTypeExpense, Amount: 100, Currency: "USD", Merchant: "A", PaymentMethod: "Visa", IsReconciled: true, OccurredAt: time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)})
+	_ = store.CreateTransaction(ctx, &domain.Transaction{TxType: domain.TxTypeExpense, Amount: 50, Currency: "USD", Merchant: "B", PaymentMethod: "Cash", IsReconciled: false, OccurredAt: time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)})
+	_ = store.CreateTransaction(ctx, &domain.Transaction{TxType: domain.TxTypeRefund, Amount: 20, Currency: "USD", Merchant: "C", PaymentMethod: "Visa", IsReconciled: true, OccurredAt: time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)})
+	_ = store.CreateTransaction(ctx, &domain.Transaction{TxType: domain.TxTypeIncome, Amount: 500, Currency: "USD", Merchant: "Salary", PaymentMethod: "Bank", IsReconciled: false, OccurredAt: time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)})
+
+	srv := NewServer(store, nil, nil, "")
+	handler := srv.Router("")
+
+	// 1. Custom date range summary (2026-11-25 ~ 2026-12-10): exp 100 + exp 50 - refund 20 = 130
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/transactions/summary?from_date=2026-11-25&to_date=2026-12-10", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on summary, got %d %s", rec.Code, rec.Body.String())
+	}
+	var sum domain.TransactionSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &sum); err != nil {
+		t.Fatalf("unmarshal summary: %v", err)
+	}
+	if sum.Count != 3 || sum.NetSpend != 130 || sum.RefundTotal != 20 {
+		t.Fatalf("unexpected summary: %+v", sum)
+	}
+
+	// 2. Payment method + reconciled + amount_desc sort
+	reqList := httptest.NewRequest(http.MethodGet, "/api/v1/transactions?payment_method=visa&reconciled=true&sort=amount_desc", nil)
+	recList := httptest.NewRecorder()
+	handler.ServeHTTP(recList, reqList)
+	var list []domain.Transaction
+	if err := json.Unmarshal(recList.Body.Bytes(), &list); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if len(list) != 2 || list[0].Amount != 100 || list[1].Amount != 20 {
+		t.Fatalf("unexpected filtered/sorted list: %+v", list)
 	}
 }

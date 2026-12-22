@@ -144,6 +144,11 @@ export interface LLMSettings {
   model: string;
   api_key: string;
   base_url: string;
+  fallback_enabled?: boolean;
+  fallback_provider?: string;
+  fallback_model?: string;
+  fallback_api_key?: string;
+  fallback_base_url?: string;
   confidence_threshold: number;
   custom_instructions: string;
   extraction_system_prompt: string;
@@ -156,6 +161,7 @@ export interface DedupSettings {
   push_email_window_minutes: number;
   csv_window_days: number;
   enable_fuzzy_merchant: boolean;
+  event_retention_days?: number;
 }
 
 export interface SecuritySettings {
@@ -221,10 +227,12 @@ export interface CSVPreviewRow {
   occurred_at: string;
   merchant: string;
   branch?: string;
+  tx_type?: TxType;
   amount: number;
   currency: string;
   payment_method: string;
   category_id: string;
+  tags?: string[];
   status: CSVRowStatus;
   suggested_action: CSVActionType;
   skip_reason?: string;
@@ -334,9 +342,17 @@ export interface QuickParseResult {
   category_id: string;
   payment_method: string;
   occurred_at: string;
+  tags?: string[];
   confidence: number;
   reason: string;
   used_llm: boolean;
+}
+
+export interface TransactionSummary {
+  count: number;
+  net_spend: number;
+  income_total: number;
+  refund_total: number;
 }
 
 export interface RegionPreset {

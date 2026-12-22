@@ -12,7 +12,7 @@ import {
   Sun,
   Wallet,
 } from 'lucide-react';
-import { api, setSavedPassword, setUnauthorizedHandler } from './api/client';
+import { api, clearLegacySavedPassword, setUnauthorizedHandler } from './api/client';
 import { QuickAddModal, type QuickAddInitialData, txToInitial } from './components/QuickAddModal';
 import { LOCALE_OPTIONS, type Locale, useI18n } from './i18n';
 import { DashboardPage } from './pages/DashboardPage';
@@ -69,6 +69,8 @@ export function App() {
   const [inboxInitialStatus, setInboxInitialStatus] = useState<'' | RawEventStatus>('');
   const [txInitialCategoryId, setTxInitialCategoryId] = useState('');
   const [txInitialMonth, setTxInitialMonth] = useState('');
+  const [txInitialFromDate, setTxInitialFromDate] = useState('');
+  const [txInitialToDate, setTxInitialToDate] = useState('');
 
   const setTab = useCallback((next: Tab, sub?: string) => {
     setTabState(next);
@@ -112,8 +114,9 @@ export function App() {
     setTheme((cur) => (cur === 'dark' ? 'light' : cur === 'light' ? 'system' : 'dark'));
   };
 
-  const handleLogout = () => {
-    setSavedPassword('');
+  const handleLogout = async () => {
+    await api.authLogout().catch(() => {});
+    clearLegacySavedPassword();
     setPasswordInput('');
     setNeedsLogin(true);
   };
@@ -137,7 +140,7 @@ export function App() {
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
-      setSavedPassword('');
+      clearLegacySavedPassword();
       setNeedsLogin(true);
     });
     return () => setUnauthorizedHandler(null);
@@ -174,7 +177,8 @@ export function App() {
     setLoginError('');
     try {
       await api.authVerify(passwordInput);
-      setSavedPassword(passwordInput);
+      clearLegacySavedPassword();
+      setPasswordInput('');
       setNeedsLogin(false);
       await loadBootstrap();
     } catch {
@@ -440,6 +444,8 @@ export function App() {
                 if (nextTab === 'transactions') {
                   setTxInitialCategoryId(opts?.txCategoryId ?? '');
                   setTxInitialMonth(opts?.txMonth ?? '');
+                  setTxInitialFromDate(opts?.txFromDate ?? '');
+                  setTxInitialToDate(opts?.txToDate ?? '');
                 }
                 setTab(nextTab, opts?.settingsTab);
               }}
@@ -451,10 +457,13 @@ export function App() {
             <TransactionsPage
               refreshKey={refreshKey}
               categories={categories}
+              paymentMethods={settings?.general.payment_methods || []}
               commonTags={settings?.general.common_tags || []}
               defaultCurrency={settings?.general.default_currency || 'USD'}
               initialCategoryId={txInitialCategoryId}
               initialMonth={txInitialMonth}
+              initialFromDate={txInitialFromDate}
+              initialToDate={txInitialToDate}
               onEditTx={openEditTx}
               onRefresh={refreshAll}
               onOpenCSVImport={() => setTab('csv')}

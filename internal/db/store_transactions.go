@@ -88,23 +88,44 @@ func (s *Store) DeleteCategory(ctx context.Context, id string) error {
 // --- Transactions ---
 
 type TransactionFilter struct {
-	Month      string // YYYY-MM
-	CategoryID string
-	Source     string
-	TxType     string
-	Tag        string
-	Query      string
-	Limit      int
-	Offset     int
-	Location   *time.Location
+	Month         string // YYYY-MM
+	FromDate      string // YYYY-MM-DD (inclusive)
+	ToDate        string // YYYY-MM-DD (inclusive)
+	CategoryID    string
+	PaymentMethod string
+	Reconciled    string // "true", "false", or ""
+	Source        string
+	TxType        string
+	Tag           string
+	Query         string
+	Sort          string // "date_desc" (default), "date_asc", "amount_desc", "amount_asc"
+	Limit         int
+	Offset        int
+	Location      *time.Location
 }
 
-func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]domain.Transaction, error) {
+func buildTransactionWhere(f TransactionFilter) (string, []any) {
 	where := []string{"1=1"}
 	args := make([]any, 0)
+	loc := f.Location
+	if loc == nil {
+		loc = time.UTC
+	}
 
-	if f.Month != "" {
-		start, end, err := monthBounds(f.Month, f.Location)
+	if f.FromDate != "" {
+		if t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(f.FromDate), loc); err == nil {
+			where = append(where, "t.occurred_at >= ?")
+			args = append(args, t.UTC())
+		}
+	}
+	if f.ToDate != "" {
+		if t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(f.ToDate), loc); err == nil {
+			where = append(where, "t.occurred_at < ?")
+			args = append(args, t.AddDate(0, 0, 1).UTC())
+		}
+	}
+	if f.FromDate == "" && f.ToDate == "" && f.Month != "" {
+		start, end, err := monthBounds(f.Month, loc)
 		if err == nil {
 			where = append(where, "t.occurred_at >= ? AND t.occurred_at < ?")
 			args = append(args, start.UTC(), end.UTC())
@@ -113,6 +134,16 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 	if f.CategoryID != "" {
 		where = append(where, "t.category_id = ?")
 		args = append(args, f.CategoryID)
+	}
+	if f.PaymentMethod != "" {
+		where = append(where, "LOWER(t.payment_method) = LOWER(?)")
+		args = append(args, strings.TrimSpace(f.PaymentMethod))
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Reconciled)) {
+	case "true":
+		where = append(where, "t.is_reconciled != 0")
+	case "false":
+		where = append(where, "t.is_reconciled = 0")
 	}
 	if f.Source != "" {
 		where = append(where, "t.source = ?")
@@ -134,6 +165,42 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 		where = append(where, "(LOWER(t.merchant) LIKE ? OR LOWER(COALESCE(t.branch, '')) LIKE ? OR LOWER(t.note) LIKE ? OR LOWER(t.payment_method) LIKE ? OR LOWER(COALESCE(t.tags_json, '[]')) LIKE ?)")
 		args = append(args, q, q, q, q, q)
 	}
+	return strings.Join(where, " AND "), args
+}
+
+func (s *Store) SummarizeTransactions(ctx context.Context, f TransactionFilter) (*domain.TransactionSummary, error) {
+	whereSQL, args := buildTransactionWhere(f)
+	query := fmt.Sprintf(`
+		SELECT
+			COUNT(*),
+			COALESCE(SUM(CASE
+				WHEN COALESCE(t.tx_type, 'expense') = 'expense' THEN t.amount
+				WHEN COALESCE(t.tx_type, 'expense') = 'refund' THEN -t.amount
+				ELSE 0
+			END), 0),
+			COALESCE(SUM(CASE WHEN COALESCE(t.tx_type, 'expense') = 'income' THEN t.amount ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN COALESCE(t.tx_type, 'expense') = 'refund' THEN t.amount ELSE 0 END), 0)
+		FROM transactions t
+		WHERE %s`, whereSQL)
+	var sum domain.TransactionSummary
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&sum.Count, &sum.NetSpend, &sum.IncomeTotal, &sum.RefundTotal); err != nil {
+		return nil, err
+	}
+	return &sum, nil
+}
+
+func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]domain.Transaction, error) {
+	whereSQL, args := buildTransactionWhere(f)
+
+	orderBy := "t.occurred_at DESC, t.created_at DESC"
+	switch strings.ToLower(strings.TrimSpace(f.Sort)) {
+	case "date_asc":
+		orderBy = "t.occurred_at ASC, t.created_at ASC"
+	case "amount_desc":
+		orderBy = "t.amount DESC, t.occurred_at DESC"
+	case "amount_asc":
+		orderBy = "t.amount ASC, t.occurred_at DESC"
+	}
 
 	limit := f.Limit
 	if limit <= 0 {
@@ -151,8 +218,8 @@ func (s *Store) ListTransactions(ctx context.Context, f TransactionFilter) ([]do
 		FROM transactions t
 		LEFT JOIN categories c ON t.category_id = c.id
 		WHERE %s
-		ORDER BY t.occurred_at DESC, t.created_at DESC
-		LIMIT ? OFFSET ?`, strings.Join(where, " AND "))
+		ORDER BY %s
+		LIMIT ? OFFSET ?`, whereSQL, orderBy)
 
 	args = append(args, limit, f.Offset)
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -410,4 +477,171 @@ func (s *Store) MarkTransactionReconciled(ctx context.Context, id string, noteAp
 		return nil, err
 	}
 	return tx, nil
+}
+
+// BulkDeleteTransactions deletes the specified transactions inside a single SQLite transaction.
+func (s *Store) BulkDeleteTransactions(ctx context.Context, ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	affected := 0
+	for _, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM transactions WHERE id = ?`, id)
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			affected += int(n)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return affected, nil
+}
+
+// BulkSetTransactionCategory updates category_id for the specified transactions inside a single SQLite transaction.
+func (s *Store) BulkSetTransactionCategory(ctx context.Context, ids []string, categoryID string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	catID := strings.TrimSpace(categoryID)
+	now := time.Now().UTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	affected := 0
+	for _, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE transactions SET category_id = ?, updated_at = ? WHERE id = ?`, catID, now, id)
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			affected += int(n)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return affected, nil
+}
+
+// BulkAddTransactionTag appends tag (deduplicated/normalized) to the specified transactions inside a single SQLite transaction.
+func (s *Store) BulkAddTransactionTag(ctx context.Context, ids []string, tag string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	trimmedTag := strings.TrimSpace(tag)
+	if trimmedTag == "" {
+		return 0, nil
+	}
+	now := time.Now().UTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	affected := 0
+	for _, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		var tagsJSON string
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(tags_json, '[]') FROM transactions WHERE id = ?`, id).Scan(&tagsJSON)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		merged := domain.NormalizeTags(append(parseTagsJSON(tagsJSON), trimmedTag))
+		tagsBytes, err := json.Marshal(merged)
+		if err != nil {
+			return 0, err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE transactions SET tags_json = ?, updated_at = ? WHERE id = ?`, string(tagsBytes), now, id)
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			affected += int(n)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return affected, nil
+}
+
+// MerchantDefault captures the most recently used normalized merchant/branch/category for a raw merchant key.
+type MerchantDefault struct {
+	Merchant   string
+	Branch     string
+	CategoryID string
+}
+
+// FindLatestMerchantDefaults loads recent transactions with meaningful categories (excluding cat_other)
+// and indexes them by normalized merchant name (and merchant+branch when branch is present).
+func (s *Store) FindLatestMerchantDefaults(ctx context.Context) (map[string]MerchantDefault, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT merchant, COALESCE(branch, ''), category_id
+		FROM transactions
+		WHERE merchant != '' AND category_id != '' AND category_id != 'cat_other'
+		ORDER BY occurred_at DESC
+		LIMIT 2000`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	normKey := func(s string) string {
+		return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(s)), " "))
+	}
+
+	out := make(map[string]MerchantDefault)
+	for rows.Next() {
+		var merchant, branch, catID string
+		if err := rows.Scan(&merchant, &branch, &catID); err != nil {
+			return nil, err
+		}
+		m := strings.TrimSpace(merchant)
+		b := strings.TrimSpace(branch)
+		c := strings.TrimSpace(catID)
+		if m == "" || c == "" {
+			continue
+		}
+		mk := normKey(m)
+		if mk != "" {
+			if _, exists := out[mk]; !exists {
+				out[mk] = MerchantDefault{Merchant: m, CategoryID: c}
+			}
+		}
+		if b != "" {
+			mbk := normKey(m + " " + b)
+			if _, exists := out[mbk]; !exists {
+				out[mbk] = MerchantDefault{Merchant: m, Branch: b, CategoryID: c}
+			}
+		}
+	}
+	return out, rows.Err()
 }

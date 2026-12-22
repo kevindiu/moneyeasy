@@ -26,36 +26,60 @@ type transactionReq struct {
 	Note          string   `json:"note"`
 }
 
-func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) {
+func parseTransactionFilter(r *http.Request, loc *time.Location) db.TransactionFilter {
+	q := r.URL.Query()
+	return db.TransactionFilter{
+		Month:         strings.TrimSpace(q.Get("month")),
+		FromDate:      strings.TrimSpace(q.Get("from_date")),
+		ToDate:        strings.TrimSpace(q.Get("to_date")),
+		CategoryID:    strings.TrimSpace(q.Get("category_id")),
+		PaymentMethod: strings.TrimSpace(q.Get("payment_method")),
+		Reconciled:    strings.TrimSpace(q.Get("reconciled")),
+		Source:        strings.TrimSpace(q.Get("source")),
+		TxType:        strings.TrimSpace(q.Get("tx_type")),
+		Tag:           strings.TrimSpace(q.Get("tag")),
+		Query:         strings.TrimSpace(q.Get("q")),
+		Sort:          strings.TrimSpace(q.Get("sort")),
+		Location:      loc,
+	}
+}
+
+func (s *Server) userLocation(r *http.Request) *time.Location {
 	var general domain.GeneralSettings
 	_ = s.store.GetSetting(r.Context(), "general", &general)
-	var loc *time.Location
 	if general.Timezone != "" {
 		if l, err := time.LoadLocation(general.Timezone); err == nil {
-			loc = l
+			return l
 		}
 	}
+	return time.UTC
+}
 
+func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) {
+	loc := s.userLocation(r)
 	limit := parseIntQuery(r, "limit", 200)
 	if limit > 500 {
 		limit = 500
 	}
-	txs, err := s.store.ListTransactions(r.Context(), db.TransactionFilter{
-		Month:      strings.TrimSpace(r.URL.Query().Get("month")),
-		CategoryID: strings.TrimSpace(r.URL.Query().Get("category_id")),
-		Source:     strings.TrimSpace(r.URL.Query().Get("source")),
-		TxType:     strings.TrimSpace(r.URL.Query().Get("tx_type")),
-		Tag:        strings.TrimSpace(r.URL.Query().Get("tag")),
-		Query:      strings.TrimSpace(r.URL.Query().Get("q")),
-		Limit:      limit,
-		Offset:     parseIntQuery(r, "offset", 0),
-		Location:   loc,
-	})
+	f := parseTransactionFilter(r, loc)
+	f.Limit = limit
+	f.Offset = parseIntQuery(r, "offset", 0)
+	txs, err := s.store.ListTransactions(r.Context(), f)
 	if err != nil {
 		handleStoreErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, txs)
+}
+
+func (s *Server) handleSummarizeTransactions(w http.ResponseWriter, r *http.Request) {
+	loc := s.userLocation(r)
+	sum, err := s.store.SummarizeTransactions(r.Context(), parseTransactionFilter(r, loc))
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
 }
 
 func (s *Server) handleCreateTransaction(w http.ResponseWriter, r *http.Request) {
@@ -97,6 +121,9 @@ func (s *Server) handleCreateTransaction(w http.ResponseWriter, r *http.Request)
 	if err := s.store.CreateTransaction(r.Context(), tx); err != nil {
 		handleStoreErr(w, err)
 		return
+	}
+	if s.pipeline != nil {
+		s.pipeline.CheckBudgetAlert(r.Context(), tx)
 	}
 	writeJSON(w, http.StatusCreated, tx)
 }
@@ -172,48 +199,31 @@ func (s *Server) handleBulkTransactions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	affected := 0
+	var err error
 	ctx := r.Context()
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "delete":
-		for _, id := range req.IDs {
-			if err := s.store.DeleteTransaction(ctx, strings.TrimSpace(id)); err == nil {
-				affected++
-			}
-		}
+		affected, err = s.store.BulkDeleteTransactions(ctx, req.IDs)
 	case "set_category":
 		catID := strings.TrimSpace(req.CategoryID)
 		if catID == "" {
 			writeError(w, http.StatusBadRequest, "category_id is required")
 			return
 		}
-		for _, id := range req.IDs {
-			tx, err := s.store.GetTransaction(ctx, strings.TrimSpace(id))
-			if err != nil {
-				continue
-			}
-			tx.CategoryID = catID
-			if err := s.store.UpdateTransaction(ctx, tx); err == nil {
-				affected++
-			}
-		}
+		affected, err = s.store.BulkSetTransactionCategory(ctx, req.IDs, catID)
 	case "add_tag":
 		tag := strings.TrimSpace(req.Tag)
 		if tag == "" {
 			writeError(w, http.StatusBadRequest, "tag is required")
 			return
 		}
-		for _, id := range req.IDs {
-			tx, err := s.store.GetTransaction(ctx, strings.TrimSpace(id))
-			if err != nil {
-				continue
-			}
-			tx.Tags = domain.NormalizeTags(append(tx.Tags, tag))
-			if err := s.store.UpdateTransaction(ctx, tx); err == nil {
-				affected++
-			}
-		}
+		affected, err = s.store.BulkAddTransactionTag(ctx, req.IDs, tag)
 	default:
 		writeError(w, http.StatusBadRequest, "unsupported bulk action")
+		return
+	}
+	if err != nil {
+		handleStoreErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"affected": affected})

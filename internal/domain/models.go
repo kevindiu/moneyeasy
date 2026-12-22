@@ -216,12 +216,17 @@ type GeneralSettings struct {
 	CommonTags           []string `json:"common_tags"`             // 1-click quick tags
 }
 
-// LLMSettings configures the active LLM provider and extraction/report/CSV prompts.
+// LLMSettings configures the active LLM provider, optional fallback provider, and extraction/report/CSV prompts.
 type LLMSettings struct {
 	Provider                  string  `json:"provider"` // gemini, openai, anthropic, openai_compatible
 	Model                     string  `json:"model"`
 	APIKey                    string  `json:"api_key"`
 	BaseURL                   string  `json:"base_url"`
+	FallbackEnabled           bool    `json:"fallback_enabled,omitempty"`
+	FallbackProvider          string  `json:"fallback_provider,omitempty"`
+	FallbackModel             string  `json:"fallback_model,omitempty"`
+	FallbackAPIKey            string  `json:"fallback_api_key,omitempty"`
+	FallbackBaseURL           string  `json:"fallback_base_url,omitempty"`
 	ConfidenceThreshold       float64 `json:"confidence_threshold"`
 	CustomInstructions        string  `json:"custom_instructions"`
 	ExtractionSystemPrompt    string  `json:"extraction_system_prompt"`
@@ -230,11 +235,12 @@ type LLMSettings struct {
 	CSVDetectSystemPrompt     string  `json:"csv_detect_system_prompt"`
 }
 
-// DedupSettings configures duplicate detection windows.
+// DedupSettings configures duplicate detection windows and event retention.
 type DedupSettings struct {
 	PushEmailWindowMinutes int  `json:"push_email_window_minutes"`
 	CSVWindowDays          int  `json:"csv_window_days"`
 	EnableFuzzyMerchant    bool `json:"enable_fuzzy_merchant"`
+	EventRetentionDays     int  `json:"event_retention_days"`
 }
 
 // SecuritySettings holds API key configuration for ingestion endpoints.
@@ -376,6 +382,14 @@ type AllSettings struct {
 	Email    EmailSettings    `json:"email"`
 	Reports  ReportSettings   `json:"reports"`
 	Security SecuritySettings `json:"security"`
+}
+
+// TransactionSummary holds server-side totals for a filtered transaction query.
+type TransactionSummary struct {
+	Count       int     `json:"count"`
+	NetSpend    float64 `json:"net_spend"`
+	IncomeTotal float64 `json:"income_total"`
+	RefundTotal float64 `json:"refund_total"`
 }
 
 // CategorySpend summarizes spending per category for a month.

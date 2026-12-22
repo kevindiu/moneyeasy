@@ -22,9 +22,10 @@ type QuickParseResult struct {
 	Merchant      string  `json:"merchant"`
 	Branch        string  `json:"branch"`
 	CategoryID    string  `json:"category_id"`
-	PaymentMethod string  `json:"payment_method"`
-	OccurredAt    string  `json:"occurred_at"`
-	Confidence    float64 `json:"confidence"`
+	PaymentMethod string   `json:"payment_method"`
+	OccurredAt    string   `json:"occurred_at"`
+	Tags          []string `json:"tags,omitempty"`
+	Confidence    float64  `json:"confidence"`
 	Reason        string  `json:"reason"`
 	UsedLLM       bool    `json:"used_llm"`
 }
@@ -110,17 +111,28 @@ func (p *Pipeline) ParseNaturalText(ctx context.Context, text string) (*QuickPar
 			merchant := strings.TrimSpace(res.Merchant)
 			catID := matchCategoryByName(cats, res.CategorySuggestion)
 			pm := strings.TrimSpace(res.PaymentMethod)
-			if ruleCatID, rulePM, ok := EvaluateCategorizeRules(rules, "all", merchant, text); ok {
-				if ruleCatID != "" {
-					catID = ruleCatID
+			txType := domain.NormalizeTxType(res.TxType)
+			var autoTags []string
+			if act, ok := EvaluateCategorizeRuleAction(rules, "all", merchant, text); ok {
+				if act.CategoryID != "" {
+					catID = act.CategoryID
 				}
-				if rulePM != "" {
-					pm = rulePM
+				if act.PaymentMethod != "" {
+					pm = act.PaymentMethod
+				}
+				if strings.TrimSpace(act.Merchant) != "" {
+					merchant = strings.TrimSpace(act.Merchant)
+				}
+				if strings.TrimSpace(act.TxType) != "" {
+					txType = domain.NormalizeTxType(act.TxType)
+				}
+				if len(act.Tags) > 0 {
+					autoTags = domain.NormalizeTags(act.Tags)
 				}
 			}
 			occ := parseFlexibleTime(res.OccurredAt, loc, now.UTC())
 			return &QuickParseResult{
-				TxType:        domain.NormalizeTxType(res.TxType),
+				TxType:        txType,
 				Amount:        res.Amount,
 				Currency:      currency,
 				Merchant:      merchant,
@@ -128,6 +140,7 @@ func (p *Pipeline) ParseNaturalText(ctx context.Context, text string) (*QuickPar
 				CategoryID:    catID,
 				PaymentMethod: pm,
 				OccurredAt:    occ.Format(time.RFC3339),
+				Tags:          autoTags,
 				Confidence:    res.Confidence,
 				Reason:        res.Reason,
 				UsedLLM:       true,
@@ -165,6 +178,7 @@ func (p *Pipeline) RecordNaturalText(ctx context.Context, text, source string) (
 		PaymentMethod: parsed.PaymentMethod,
 		OccurredAt:    occ,
 		Source:        source,
+		Tags:          domain.NormalizeTags(parsed.Tags),
 		Note:          "",
 	}
 	if tx.Merchant == "" {
@@ -177,11 +191,12 @@ func (p *Pipeline) RecordNaturalText(ctx context.Context, text, source string) (
 	if source != "telegram" {
 		p.notify(notify.NotificationEvent{
 			Type:        notify.EventExpenseRecorded,
-			Title:       fmt.Sprintf("%s｜%s · %s %s", txTypeTitlePrefix(tx.TxType), tx.Merchant, domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
+			Title:       fmt.Sprintf("%s｜%s · %s %s", txTypeTitlePrefix(tx.TxType), merchantWithBranch(tx.Merchant, tx.Branch), domain.FormatAmount(tx.Amount, tx.Currency), tx.Currency),
 			Message:     formatTransactionNotifyBody(tx, loc, source),
 			Transaction: tx,
 		})
 	}
+	p.CheckBudgetAlert(ctx, tx)
 	return tx, nil
 }
 
@@ -276,14 +291,24 @@ func parseNaturalTextFallback(
 	}
 	merchant := strings.Join(strings.Fields(cleaned), " ")
 
-	// Determine category: user rules > keyword hints > "其他"
+	// Determine category & rule actions: user rules > keyword hints > "其他"
 	catID := matchCategoryByName(cats, "其他")
-	if ruleCatID, rulePM, ok := EvaluateCategorizeRules(rules, "all", merchant, text); ok {
-		if ruleCatID != "" {
-			catID = ruleCatID
+	var autoTags []string
+	if act, ok := EvaluateCategorizeRuleAction(rules, "all", merchant, text); ok {
+		if act.CategoryID != "" {
+			catID = act.CategoryID
 		}
-		if rulePM != "" && paymentMethod == "" {
-			paymentMethod = rulePM
+		if act.PaymentMethod != "" && paymentMethod == "" {
+			paymentMethod = act.PaymentMethod
+		}
+		if strings.TrimSpace(act.Merchant) != "" {
+			merchant = strings.TrimSpace(act.Merchant)
+		}
+		if strings.TrimSpace(act.TxType) != "" {
+			txType = domain.NormalizeTxType(act.TxType)
+		}
+		if len(act.Tags) > 0 {
+			autoTags = domain.NormalizeTags(act.Tags)
 		}
 	} else {
 		lowerAll := strings.ToLower(text)
@@ -315,6 +340,7 @@ func parseNaturalTextFallback(
 		CategoryID:    catID,
 		PaymentMethod: paymentMethod,
 		OccurredAt:    occurred.UTC().Format(time.RFC3339),
+		Tags:          autoTags,
 		Confidence:    0.8,
 		Reason:        "本地關鍵字規則快速解析",
 		UsedLLM:       false,

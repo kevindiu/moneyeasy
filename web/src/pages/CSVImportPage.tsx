@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowLeft, CheckCircle2, ChevronDown, FileSpreadsheet, Sparkles, Upload } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
-import type { CSVActionType, CSVPreviewResponse, CSVProfile, Category } from '../types';
+import type { CSVActionType, CSVPreviewResponse, CSVProfile, Category, TxType } from '../types';
 import { formatMoney } from './DashboardPage';
 
 interface CSVImportPageProps {
@@ -21,6 +21,7 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
   const [preview, setPreview] = useState<CSVPreviewResponse | null>(null);
   const [actions, setActions] = useState<Record<number, CSVActionType>>({});
   const [rowCats, setRowCats] = useState<Record<number, string>>({});
+  const [rowTxTypes, setRowTxTypes] = useState<Record<number, TxType>>({});
   const [loading, setLoading] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [msg, setMsg] = useState('');
@@ -44,12 +45,15 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
       setPreview(res);
       const initActions: Record<number, CSVActionType> = {};
       const initCats: Record<number, string> = {};
+      const initTypes: Record<number, TxType> = {};
       res.rows.forEach((r) => {
         initActions[r.row_number] = r.suggested_action;
         initCats[r.row_number] = r.category_id;
+        initTypes[r.row_number] = r.tx_type || 'expense';
       });
       setActions(initActions);
       setRowCats(initCats);
+      setRowTxTypes(initTypes);
     } catch (err) {
       setError(err instanceof Error ? err.message : tr('解析失敗', 'Parse failed', '解析に失敗しました'));
     } finally {
@@ -70,10 +74,12 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
           occurred_at: r.occurred_at,
           merchant: r.merchant,
           branch: r.branch || '',
+          tx_type: rowTxTypes[r.row_number] || r.tx_type || 'expense',
           amount: r.amount,
           currency: r.currency,
           payment_method: r.payment_method,
           category_id: rowCats[r.row_number] || r.category_id,
+          tags: r.tags || [],
           matched_transaction_id: r.matched_transaction?.id,
           raw_line: r.raw_line,
         })),
@@ -351,8 +357,21 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
                   </div>
 
                   {act === 'import_new' && (
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-slate-400">{tr('分類：', 'Category:', 'カテゴリ:')}</span>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-slate-400">{tr('類型：', 'Type:', '種別:')}</span>
+                      <select
+                        value={rowTxTypes[r.row_number] || r.tx_type || 'expense'}
+                        onChange={(e) =>
+                          setRowTxTypes({ ...rowTxTypes, [r.row_number]: e.target.value as TxType })
+                        }
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-200"
+                      >
+                        <option value="expense">{t('tx.type.expense')}</option>
+                        <option value="refund">{t('tx.type.refund')}</option>
+                        <option value="income">{t('tx.type.income')}</option>
+                        <option value="transfer">{t('tx.type.transfer')}</option>
+                      </select>
+                      <span className="text-slate-400 ml-1">{tr('分類：', 'Category:', 'カテゴリ:')}</span>
                       <select
                         value={rowCats[r.row_number] || r.category_id}
                         onChange={(e) =>
@@ -366,6 +385,11 @@ export const CSVImportPage: React.FC<CSVImportPageProps> = ({ categories, onRefr
                           </option>
                         ))}
                       </select>
+                      {(r.tags || []).map((tg) => (
+                        <span key={tg} className="px-1.5 py-0.5 rounded bg-purple-500/15 text-[10px] text-purple-300">
+                          #{tg}
+                        </span>
+                      ))}
                     </div>
                   )}
 

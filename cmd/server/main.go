@@ -68,6 +68,7 @@ func main() {
 	imapPoller := ingest.NewIMAPPoller(store, pipeline)
 	reportScheduler := report.NewScheduler(store, dispatcher)
 	recurringScheduler := ingest.NewRecurringScheduler(store, dispatcher)
+	recurringScheduler.SetOnTransactionCreated(pipeline.CheckBudgetAlert)
 	tgBot := notify.NewTelegramBotService(store, &botActionsAdapter{
 		store:    store,
 		pipeline: pipeline,
@@ -88,6 +89,7 @@ func main() {
 	runWorker(reportScheduler.Start)
 	runWorker(recurringScheduler.Start)
 	runWorker(tgBot.Start)
+	runWorker(func(ctx context.Context) { runEventRetentionWorker(ctx, store) })
 
 	srv := api.NewServer(store, pipeline, dispatcher, appPassword)
 	srv.SetIMAPPoller(imapPoller)
@@ -140,4 +142,43 @@ func envOrDefault(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func runEventRetentionWorker(ctx context.Context, store *db.Store) {
+	prune := func() {
+		var dedup domain.DedupSettings
+		if err := store.GetSetting(ctx, "dedup", &dedup); err != nil {
+			return
+		}
+		if dedup.EventRetentionDays <= 0 {
+			return
+		}
+		cutoff := time.Now().UTC().AddDate(0, 0, -dedup.EventRetentionDays)
+		deleted, err := store.PruneOldRawEvents(ctx, cutoff)
+		if err != nil {
+			log.Printf("retention: prune old raw_events failed: %v", err)
+			return
+		}
+		if deleted > 0 {
+			log.Printf("retention: pruned %d raw_event(s) older than %d day(s)", deleted, dedup.EventRetentionDays)
+		}
+	}
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(2 * time.Minute):
+		prune()
+	}
+
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			prune()
+		}
+	}
 }

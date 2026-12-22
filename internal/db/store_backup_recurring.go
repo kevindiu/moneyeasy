@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,88 +64,413 @@ func (s *Store) ExportConfig(ctx context.Context) (*domain.ConfigExport, error) 
 	}, nil
 }
 
+func getSettingExec(ctx context.Context, q sqlExecutor, key string, dest any) error {
+	var raw string
+	err := q.QueryRowContext(ctx, `SELECT value_json FROM app_settings WHERE key = ?`, key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(raw), dest)
+}
+
+func saveSettingExec(ctx context.Context, q sqlExecutor, key string, val any) error {
+	b, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	_, err = q.ExecContext(ctx, `
+		INSERT INTO app_settings (key, value_json, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+		key, string(b), time.Now().UTC(),
+	)
+	return err
+}
+
 func (s *Store) ImportConfig(ctx context.Context, cfg *domain.ConfigExport) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	for _, c := range cfg.Categories {
 		cat := c
-		if err := s.UpdateCategory(ctx, &cat); errors.Is(err, ErrNotFound) {
-			if err := s.CreateCategory(ctx, &cat); err != nil {
-				return err
-			}
-		} else if err != nil {
+		if cat.ID == "" {
+			cat.ID = "cat_" + uuid.NewString()[:8]
+		}
+		if cat.Icon == "" {
+			cat.Icon = "🏷️"
+		}
+		if cat.Color == "" {
+			cat.Color = "#64748b"
+		}
+		if cat.CreatedAt.IsZero() {
+			cat.CreatedAt = time.Now().UTC()
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO categories (id, name, icon, color, budget_monthly, sort_order, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				name = excluded.name,
+				icon = excluded.icon,
+				color = excluded.color,
+				budget_monthly = excluded.budget_monthly,
+				sort_order = excluded.sort_order`,
+			cat.ID, cat.Name, cat.Icon, cat.Color, cat.BudgetMonthly, cat.SortOrder, cat.CreatedAt,
+		); err != nil {
 			return err
 		}
 	}
+
 	for _, r := range cfg.Rules {
 		rule := r
-		if err := s.UpdateRule(ctx, &rule); errors.Is(err, ErrNotFound) {
-			if err := s.CreateRule(ctx, &rule); err != nil {
-				return err
-			}
-		} else if err != nil {
+		if rule.ID == "" {
+			rule.ID = "rule_" + uuid.NewString()[:8]
+		}
+		if rule.Scope == "" {
+			rule.Scope = "all"
+		}
+		if rule.MatchType == "" {
+			rule.MatchType = "contains"
+		}
+		if rule.CreatedAt.IsZero() {
+			rule.CreatedAt = time.Now().UTC()
+		}
+		actionBytes, err := json.Marshal(rule.Action)
+		if err != nil {
+			return err
+		}
+		enabledInt := 0
+		if rule.Enabled {
+			enabledInt = 1
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO rules (id, name, scope, rule_type, pattern, match_type, action_json, priority, enabled, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				name = excluded.name,
+				scope = excluded.scope,
+				rule_type = excluded.rule_type,
+				pattern = excluded.pattern,
+				match_type = excluded.match_type,
+				action_json = excluded.action_json,
+				priority = excluded.priority,
+				enabled = excluded.enabled`,
+			rule.ID, rule.Name, rule.Scope, rule.RuleType, rule.Pattern, rule.MatchType,
+			string(actionBytes), rule.Priority, enabledInt, rule.CreatedAt,
+		); err != nil {
 			return err
 		}
 	}
+
 	for _, ch := range cfg.Channels {
 		channel := ch
-		if err := s.UpdateChannel(ctx, &channel); errors.Is(err, ErrNotFound) {
-			if err := s.CreateChannel(ctx, &channel); err != nil {
-				return err
+		if channel.ID == "" {
+			channel.ID = "ch_" + uuid.NewString()[:8]
+		}
+		if channel.Events == nil {
+			channel.Events = []string{}
+		}
+		if channel.CreatedAt.IsZero() {
+			channel.CreatedAt = time.Now().UTC()
+		}
+		// Preserve existing secrets when importing a masked config export.
+		var prevCfgJSON string
+		if err := tx.QueryRowContext(ctx, `SELECT config_json FROM notification_channels WHERE id = ?`, channel.ID).Scan(&prevCfgJSON); err == nil {
+			var prevCfg domain.ChannelConfig
+			if json.Unmarshal([]byte(prevCfgJSON), &prevCfg) == nil {
+				if channel.Config.BotToken == "***" {
+					channel.Config.BotToken = prevCfg.BotToken
+				}
+				if channel.Config.SMTPPassword == "***" {
+					channel.Config.SMTPPassword = prevCfg.SMTPPassword
+				}
+				if channel.Config.Secret == "***" {
+					channel.Config.Secret = prevCfg.Secret
+				}
+				if channel.Config.Params != nil && channel.Config.Params["custom_headers"] == "***" {
+					params := make(map[string]string, len(channel.Config.Params))
+					for k, v := range channel.Config.Params {
+						params[k] = v
+					}
+					if prevCfg.Params != nil {
+						params["custom_headers"] = prevCfg.Params["custom_headers"]
+					} else {
+						delete(params, "custom_headers")
+					}
+					channel.Config.Params = params
+				}
 			}
-		} else if err != nil {
+		} else if errors.Is(err, sql.ErrNoRows) {
+			if channel.Config.BotToken == "***" {
+				channel.Config.BotToken = ""
+			}
+			if channel.Config.SMTPPassword == "***" {
+				channel.Config.SMTPPassword = ""
+			}
+			if channel.Config.Secret == "***" {
+				channel.Config.Secret = ""
+			}
+			if channel.Config.Params != nil && channel.Config.Params["custom_headers"] == "***" {
+				params := make(map[string]string, len(channel.Config.Params))
+				for k, v := range channel.Config.Params {
+					if k != "custom_headers" {
+						params[k] = v
+					}
+				}
+				channel.Config.Params = params
+			}
+		} else {
+			return err
+		}
+		cfgBytes, err := json.Marshal(channel.Config)
+		if err != nil {
+			return err
+		}
+		evBytes, err := json.Marshal(channel.Events)
+		if err != nil {
+			return err
+		}
+		enabledInt := 0
+		if channel.Enabled {
+			enabledInt = 1
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO notification_channels (id, name, type, config_json, events_json, enabled, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				name = excluded.name,
+				type = excluded.type,
+				config_json = excluded.config_json,
+				events_json = excluded.events_json,
+				enabled = excluded.enabled`,
+			channel.ID, channel.Name, channel.Type, string(cfgBytes), string(evBytes), enabledInt, channel.CreatedAt,
+		); err != nil {
 			return err
 		}
 	}
+
 	for _, p := range cfg.CSVProfiles {
 		prof := p
-		if err := s.UpdateCSVProfile(ctx, &prof); errors.Is(err, ErrNotFound) {
-			if err := s.CreateCSVProfile(ctx, &prof); err != nil {
-				return err
-			}
-		} else if err != nil {
+		if prof.ID == "" {
+			prof.ID = "csv_" + uuid.NewString()[:8]
+		}
+		if prof.Encoding == "" {
+			prof.Encoding = "auto"
+		}
+		if prof.Delimiter == "" {
+			prof.Delimiter = ","
+		}
+		if prof.Currency == "" {
+			prof.Currency = "USD"
+		}
+		if prof.SignMode == "" {
+			prof.SignMode = "positive_expense"
+		}
+		if prof.CreatedAt.IsZero() {
+			prof.CreatedAt = time.Now().UTC()
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO csv_profiles (id, name, encoding, delimiter, skip_rows, date_column, merchant_column, amount_column, type_column, expense_type_values, currency, payment_method, sign_mode, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				name = excluded.name,
+				encoding = excluded.encoding,
+				delimiter = excluded.delimiter,
+				skip_rows = excluded.skip_rows,
+				date_column = excluded.date_column,
+				merchant_column = excluded.merchant_column,
+				amount_column = excluded.amount_column,
+				type_column = excluded.type_column,
+				expense_type_values = excluded.expense_type_values,
+				currency = excluded.currency,
+				payment_method = excluded.payment_method,
+				sign_mode = excluded.sign_mode`,
+			prof.ID, prof.Name, prof.Encoding, prof.Delimiter, prof.SkipRows, prof.DateColumn, prof.MerchantColumn,
+			prof.AmountColumn, prof.TypeColumn, prof.ExpenseTypeValues, prof.Currency, prof.PaymentMethod, prof.SignMode, prof.CreatedAt,
+		); err != nil {
 			return err
 		}
 	}
+
 	for _, rec := range cfg.RecurringRules {
 		rule := rec
-		if err := s.UpdateRecurringRule(ctx, &rule); errors.Is(err, ErrNotFound) {
-			if err := s.CreateRecurringRule(ctx, &rule); err != nil {
-				return err
+		if rule.ID == "" {
+			rule.ID = "rec_" + uuid.NewString()[:10]
+		}
+		rule.TxType = domain.NormalizeTxType(rule.TxType)
+		rule.Tags = domain.NormalizeTags(rule.Tags)
+		if rule.Currency == "" {
+			rule.Currency = "USD"
+		}
+		if rule.Frequency == "" {
+			rule.Frequency = "monthly"
+		}
+		if rule.NextRunDate == "" {
+			rule.NextRunDate = time.Now().UTC().Format("2006-01-02")
+		}
+		if rule.Frequency == "monthly" && rule.DayOfMonth <= 0 {
+			if dt, err := time.Parse("2006-01-02", rule.NextRunDate); err == nil {
+				d := dt.Day()
+				if d > 28 {
+					d = 28
+				}
+				rule.DayOfMonth = d
 			}
-		} else if err != nil {
+		}
+		if rule.CreatedAt.IsZero() {
+			rule.CreatedAt = time.Now().UTC()
+		}
+		tagsBytes, err := json.Marshal(rule.Tags)
+		if err != nil {
+			return err
+		}
+		enInt := 0
+		if rule.Enabled {
+			enInt = 1
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO recurring_rules (
+				id, name, tx_type, amount, currency, merchant, category_id, payment_method,
+				tags_json, note, frequency, day_of_week, day_of_month, next_run_date, last_run_date, enabled, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				name = excluded.name,
+				tx_type = excluded.tx_type,
+				amount = excluded.amount,
+				currency = excluded.currency,
+				merchant = excluded.merchant,
+				category_id = excluded.category_id,
+				payment_method = excluded.payment_method,
+				tags_json = excluded.tags_json,
+				note = excluded.note,
+				frequency = excluded.frequency,
+				day_of_week = excluded.day_of_week,
+				day_of_month = excluded.day_of_month,
+				next_run_date = excluded.next_run_date,
+				last_run_date = excluded.last_run_date,
+				enabled = excluded.enabled`,
+			rule.ID, rule.Name, rule.TxType, rule.Amount, strings.ToUpper(rule.Currency), rule.Merchant, rule.CategoryID,
+			rule.PaymentMethod, string(tagsBytes), rule.Note, rule.Frequency, rule.DayOfWeek, rule.DayOfMonth,
+			rule.NextRunDate, rule.LastRunDate, enInt, rule.CreatedAt,
+		); err != nil {
 			return err
 		}
 	}
+
 	if cfg.Settings.General.DefaultCurrency != "" {
-		if err := s.SaveSetting(ctx, "general", cfg.Settings.General); err != nil {
+		if err := saveSettingExec(ctx, tx, "general", cfg.Settings.General); err != nil {
 			return err
 		}
 	}
 	if cfg.Settings.LLM.Provider != "" {
-		if err := s.SaveSetting(ctx, "llm", cfg.Settings.LLM); err != nil {
+		llmSet := cfg.Settings.LLM
+		if llmSet.APIKey == "***" || llmSet.FallbackAPIKey == "***" {
+			var prevLLM domain.LLMSettings
+			prevErr := getSettingExec(ctx, tx, "llm", &prevLLM)
+			if prevErr != nil && !errors.Is(prevErr, ErrNotFound) {
+				return prevErr
+			}
+			if llmSet.APIKey == "***" {
+				if prevErr == nil {
+					llmSet.APIKey = prevLLM.APIKey
+				} else {
+					llmSet.APIKey = ""
+				}
+			}
+			if llmSet.FallbackAPIKey == "***" {
+				if prevErr == nil {
+					llmSet.FallbackAPIKey = prevLLM.FallbackAPIKey
+				} else {
+					llmSet.FallbackAPIKey = ""
+				}
+			}
+		}
+		if err := saveSettingExec(ctx, tx, "llm", llmSet); err != nil {
 			return err
 		}
 	}
 	if cfg.Settings.Dedup.PushEmailWindowMinutes > 0 {
-		if err := s.SaveSetting(ctx, "dedup", cfg.Settings.Dedup); err != nil {
+		if err := saveSettingExec(ctx, tx, "dedup", cfg.Settings.Dedup); err != nil {
 			return err
 		}
 	}
 	if cfg.Settings.Email.IMAPHost != "" || len(cfg.Settings.Email.Accounts) > 0 {
-		if err := s.SaveSetting(ctx, "email", cfg.Settings.Email); err != nil {
+		emailSet := cfg.Settings.Email
+		var prevEmail domain.EmailSettings
+		if err := getSettingExec(ctx, tx, "email", &prevEmail); err == nil {
+			prevEmail.NormalizeAccounts()
+			prevByID := make(map[string]domain.IMAPAccount, len(prevEmail.Accounts))
+			for _, pa := range prevEmail.Accounts {
+				prevByID[pa.ID] = pa
+			}
+			if emailSet.IMAPPassword == "***" {
+				emailSet.IMAPPassword = prevEmail.IMAPPassword
+			}
+			if len(emailSet.Accounts) > 0 {
+				accounts := make([]domain.IMAPAccount, len(emailSet.Accounts))
+				copy(accounts, emailSet.Accounts)
+				for i := range accounts {
+					if accounts[i].Password == "***" {
+						if pa, ok := prevByID[accounts[i].ID]; ok {
+							accounts[i].Password = pa.Password
+						} else {
+							accounts[i].Password = ""
+						}
+					}
+				}
+				emailSet.Accounts = accounts
+			}
+		} else if errors.Is(err, ErrNotFound) {
+			if emailSet.IMAPPassword == "***" {
+				emailSet.IMAPPassword = ""
+			}
+			if len(emailSet.Accounts) > 0 {
+				accounts := make([]domain.IMAPAccount, len(emailSet.Accounts))
+				copy(accounts, emailSet.Accounts)
+				for i := range accounts {
+					if accounts[i].Password == "***" {
+						accounts[i].Password = ""
+					}
+				}
+				emailSet.Accounts = accounts
+			}
+		} else {
+			return err
+		}
+		if err := saveSettingExec(ctx, tx, "email", emailSet); err != nil {
 			return err
 		}
 	}
 	if cfg.Settings.Reports.Daily.Time != "" || cfg.Settings.Reports.Weekly.Time != "" || cfg.Settings.Reports.Monthly.Time != "" {
-		if err := s.SaveSetting(ctx, "reports", cfg.Settings.Reports); err != nil {
+		if err := saveSettingExec(ctx, tx, "reports", cfg.Settings.Reports); err != nil {
 			return err
 		}
 	}
 	if cfg.Settings.Security.APIKey != "" {
-		if err := s.SaveSetting(ctx, "security", cfg.Settings.Security); err != nil {
-			return err
+		secSet := cfg.Settings.Security
+		if secSet.APIKey == "***" {
+			var prevSec domain.SecuritySettings
+			if err := getSettingExec(ctx, tx, "security", &prevSec); err == nil {
+				secSet.APIKey = prevSec.APIKey
+			} else if !errors.Is(err, ErrNotFound) {
+				return err
+			} else {
+				secSet.APIKey = ""
+			}
+		}
+		if secSet.APIKey != "" {
+			if err := saveSettingExec(ctx, tx, "security", secSet); err != nil {
+				return err
+			}
 		}
 	}
-	return nil
+
+	return tx.Commit()
 }
 
 func monthBounds(month string, loc *time.Location) (time.Time, time.Time, error) {

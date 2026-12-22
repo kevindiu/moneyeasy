@@ -61,10 +61,22 @@ func (s *Server) handleUpdateSetting(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid json")
 			return
 		}
-		if v.APIKey == "***" {
+		if v.APIKey == "***" || v.FallbackAPIKey == "***" {
 			var prev domain.LLMSettings
 			if err := s.store.GetSetting(r.Context(), "llm", &prev); err == nil {
-				v.APIKey = prev.APIKey
+				if v.APIKey == "***" {
+					v.APIKey = prev.APIKey
+				}
+				if v.FallbackAPIKey == "***" {
+					v.FallbackAPIKey = prev.FallbackAPIKey
+				}
+			} else {
+				if v.APIKey == "***" {
+					v.APIKey = ""
+				}
+				if v.FallbackAPIKey == "***" {
+					v.FallbackAPIKey = ""
+				}
 			}
 		}
 		if err := s.store.SaveSetting(r.Context(), "llm", v); err != nil {
@@ -193,6 +205,16 @@ func (s *Server) handleExportConfig(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		handleStoreErr(w, err)
 		return
+	}
+	includeSecrets := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_secrets")), "true")
+	if !includeSecrets {
+		cfg.Settings = maskAllSettings(cfg.Settings)
+		cfg.Settings.Security.APIKey = maskSecret(cfg.Settings.Security.APIKey)
+		maskedChannels := make([]domain.NotificationChannel, len(cfg.Channels))
+		for i, ch := range cfg.Channels {
+			maskedChannels[i] = maskChannel(ch)
+		}
+		cfg.Channels = maskedChannels
 	}
 	writeJSON(w, http.StatusOK, cfg)
 }
@@ -359,17 +381,36 @@ func (s *Server) handleTestLLM(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		domain.LLMSettings
 		SampleText string `json:"sample_text"`
+		Target     string `json:"target"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
 
+	var prev domain.LLMSettings
+	_ = s.store.GetSetting(r.Context(), "llm", &prev)
+
 	cfg := req.LLMSettings
-	if cfg.APIKey == "***" || cfg.APIKey == "" {
-		var prev domain.LLMSettings
-		if err := s.store.GetSetting(r.Context(), "llm", &prev); err == nil && prev.APIKey != "" {
+	if strings.EqualFold(strings.TrimSpace(req.Target), "fallback") {
+		fbKey := strings.TrimSpace(cfg.FallbackAPIKey)
+		if fbKey == "***" || (fbKey == "" && strings.EqualFold(strings.TrimSpace(cfg.FallbackProvider), strings.TrimSpace(prev.FallbackProvider))) {
+			fbKey = prev.FallbackAPIKey
+		}
+		cfg = domain.LLMSettings{
+			Provider:               cfg.FallbackProvider,
+			Model:                  cfg.FallbackModel,
+			APIKey:                 fbKey,
+			BaseURL:                cfg.FallbackBaseURL,
+			CustomInstructions:     cfg.CustomInstructions,
+			ExtractionSystemPrompt: cfg.ExtractionSystemPrompt,
+		}
+	} else {
+		if cfg.APIKey == "***" || (cfg.APIKey == "" && strings.EqualFold(strings.TrimSpace(cfg.Provider), strings.TrimSpace(prev.Provider))) {
 			cfg.APIKey = prev.APIKey
+		}
+		if cfg.FallbackAPIKey == "***" || (cfg.FallbackAPIKey == "" && strings.EqualFold(strings.TrimSpace(cfg.FallbackProvider), strings.TrimSpace(prev.FallbackProvider))) {
+			cfg.FallbackAPIKey = prev.FallbackAPIKey
 		}
 	}
 	cfg = llm.ApplyEnvFallback(cfg)
@@ -512,6 +553,7 @@ func (s *Server) handleListLLMModels(w http.ResponseWriter, r *http.Request) {
 		Provider string `json:"provider"`
 		APIKey   string `json:"api_key"`
 		BaseURL  string `json:"base_url"`
+		Slot     string `json:"slot"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
@@ -526,14 +568,26 @@ func (s *Server) handleListLLMModels(w http.ResponseWriter, r *http.Request) {
 		APIKey:   strings.TrimSpace(req.APIKey),
 		BaseURL:  strings.TrimSpace(req.BaseURL),
 	}
-	if cfg.Provider == "" {
-		cfg.Provider = saved.Provider
-	}
-	if cfg.APIKey == "***" {
-		cfg.APIKey = saved.APIKey
-	}
-	if cfg.APIKey == "" && strings.EqualFold(cfg.Provider, saved.Provider) {
-		cfg.APIKey = saved.APIKey
+	if strings.EqualFold(strings.TrimSpace(req.Slot), "fallback") {
+		if cfg.Provider == "" {
+			cfg.Provider = saved.FallbackProvider
+		}
+		if cfg.APIKey == "***" {
+			cfg.APIKey = saved.FallbackAPIKey
+		}
+		if cfg.APIKey == "" && strings.EqualFold(cfg.Provider, saved.FallbackProvider) {
+			cfg.APIKey = saved.FallbackAPIKey
+		}
+	} else {
+		if cfg.Provider == "" {
+			cfg.Provider = saved.Provider
+		}
+		if cfg.APIKey == "***" {
+			cfg.APIKey = saved.APIKey
+		}
+		if cfg.APIKey == "" && strings.EqualFold(cfg.Provider, saved.Provider) {
+			cfg.APIKey = saved.APIKey
+		}
 	}
 	cfg = llm.ApplyEnvFallback(cfg)
 

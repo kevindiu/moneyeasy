@@ -43,10 +43,12 @@ type PreviewRow struct {
 	OccurredAt         time.Time           `json:"occurred_at"`
 	Merchant           string              `json:"merchant"`
 	Branch             string              `json:"branch,omitempty"`
+	TxType             string              `json:"tx_type,omitempty"`
 	Amount             float64             `json:"amount"`
 	Currency           string              `json:"currency"`
 	PaymentMethod      string              `json:"payment_method"`
 	CategoryID         string              `json:"category_id"`
+	Tags               []string            `json:"tags,omitempty"`
 	Status             RowStatus           `json:"status"`
 	SuggestedAction    ActionType          `json:"suggested_action"`
 	SkipReason         string              `json:"skip_reason,omitempty"`
@@ -83,10 +85,12 @@ type CommitRow struct {
 	OccurredAt           time.Time  `json:"occurred_at"`
 	Merchant             string     `json:"merchant"`
 	Branch               string     `json:"branch,omitempty"`
+	TxType               string     `json:"tx_type,omitempty"`
 	Amount               float64    `json:"amount"`
 	Currency             string     `json:"currency"`
 	PaymentMethod        string     `json:"payment_method"`
 	CategoryID           string     `json:"category_id"`
+	Tags                 []string   `json:"tags,omitempty"`
 	MatchedTransactionID string     `json:"matched_transaction_id,omitempty"`
 	RawLine              string     `json:"raw_line"`
 	Note                 string     `json:"note,omitempty"`
@@ -200,6 +204,7 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 			DateRaw:       r.DateRaw,
 			OccurredAt:    r.OccurredAt,
 			Merchant:      r.Merchant,
+			TxType:        domain.NormalizeTxType(r.TxType),
 			Amount:        r.Amount,
 			Currency:      r.Currency,
 			PaymentMethod: profile.PaymentMethod,
@@ -230,9 +235,15 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 				pr.Merchant = strings.TrimSpace(act.Merchant)
 				matchedRuleMerchant = true
 			}
+			if strings.TrimSpace(act.TxType) != "" {
+				pr.TxType = domain.NormalizeTxType(act.TxType)
+			}
+			if len(act.Tags) > 0 {
+				pr.Tags = domain.NormalizeTags(act.Tags)
+			}
 		}
 
-		candidates, err := store.FindTransactionsInWindow(ctx, domain.TxTypeExpense, r.Amount, r.Currency, r.OccurredAt, window)
+		candidates, err := store.FindTransactionsInWindow(ctx, pr.TxType, r.Amount, r.Currency, r.OccurredAt, window)
 		if err == nil && len(candidates) > 0 {
 			unclaimed := make([]domain.Transaction, 0, len(candidates))
 			for _, c := range candidates {
@@ -271,23 +282,43 @@ func Preview(ctx context.Context, store *db.Store, llmFactory LLMFactory, raw []
 		resp.Rows = append(resp.Rows, pr)
 	}
 
-	if useAI && llmFactory != nil && len(aiTargets) > 0 {
-		indices := make([]int, len(aiTargets))
+	if len(aiTargets) > 0 {
 		preserveCat := make(map[int]bool, len(aiTargets))
 		preserveMerch := make(map[int]bool, len(aiTargets))
-		for i, t := range aiTargets {
-			indices[i] = t.idx
+		aiIndices := make([]int, 0, len(aiTargets))
+
+		histDefaults, _ := store.FindLatestMerchantDefaults(ctx)
+		for _, t := range aiTargets {
 			if t.preserveCategory {
 				preserveCat[t.idx] = true
 			}
 			if t.preserveMerchant {
 				preserveMerch[t.idx] = true
 			}
+			if len(histDefaults) > 0 {
+				if def, ok := histDefaults[normalizeMerchantKey(resp.Rows[t.idx].Merchant)]; ok {
+					if !preserveCat[t.idx] && def.CategoryID != "" {
+						resp.Rows[t.idx].CategoryID = def.CategoryID
+						preserveCat[t.idx] = true
+					}
+					if !preserveMerch[t.idx] && def.Merchant != "" {
+						resp.Rows[t.idx].Merchant = def.Merchant
+						resp.Rows[t.idx].Branch = def.Branch
+						preserveMerch[t.idx] = true
+					}
+				}
+			}
+			if !preserveCat[t.idx] || !preserveMerch[t.idx] {
+				aiIndices = append(aiIndices, t.idx)
+			}
 		}
-		updated, aiErr := batchCategorizeRows(ctx, llmFactory, settings.LLM, cats, resp.Rows, indices, preserveCat, preserveMerch)
-		resp.AICategorizedCount = updated
-		if aiErr != nil {
-			resp.AICategorizeError = aiErr.Error()
+
+		if useAI && llmFactory != nil && len(aiIndices) > 0 {
+			updated, aiErr := batchCategorizeRows(ctx, llmFactory, settings.LLM, cats, resp.Rows, aiIndices, preserveCat, preserveMerch)
+			resp.AICategorizedCount = updated
+			if aiErr != nil {
+				resp.AICategorizeError = aiErr.Error()
+			}
 		}
 	}
 
@@ -469,7 +500,7 @@ func Commit(ctx context.Context, store *db.Store, dispatcher *notify.Dispatcher,
 				continue
 			}
 			tx := &domain.Transaction{
-				TxType:        domain.TxTypeExpense,
+				TxType:        domain.NormalizeTxType(row.TxType),
 				Amount:        row.Amount,
 				Currency:      row.Currency,
 				Merchant:      strings.TrimSpace(row.Merchant),
@@ -479,6 +510,7 @@ func Commit(ctx context.Context, store *db.Store, dispatcher *notify.Dispatcher,
 				OccurredAt:    row.OccurredAt,
 				Source:        "csv",
 				IsReconciled:  true,
+				Tags:          domain.NormalizeTags(row.Tags),
 				Note:          strings.TrimSpace(row.Note),
 			}
 			if err := store.CreateTransaction(ctx, tx); err != nil {

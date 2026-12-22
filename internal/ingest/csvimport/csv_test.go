@@ -300,3 +300,138 @@ func TestCSVRuleMatchedRowStillSplitsBranchViaAI(t *testing.T) {
 		t.Fatalf("expected cat_food + 7-Eleven + 旺角店, got %+v", row)
 	}
 }
+
+type countingCSVLLM struct {
+	calls int
+}
+
+func (c *countingCSVLLM) Name() string { return "mock:counting" }
+func (c *countingCSVLLM) ExtractExpense(_ context.Context, _ llm.ExtractRequest) (*llm.ExtractResult, error) {
+	return &llm.ExtractResult{}, nil
+}
+func (c *countingCSVLLM) CompleteText(_ context.Context, _, _ string) (string, error) {
+	c.calls++
+	return "{}", nil
+}
+
+func TestCSVPreviewReusesHistoricalMerchantCategoryWithoutAI(t *testing.T) {
+	store := newCSVTestStore(t)
+	ctx := context.Background()
+
+	if err := store.CreateTransaction(ctx, &domain.Transaction{
+		TxType:     domain.TxTypeExpense,
+		Amount:     58,
+		Currency:   "USD",
+		Merchant:   "Blue Bottle",
+		Branch:     "Central",
+		CategoryID: "cat_food",
+		OccurredAt: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC),
+		Source:     "manual",
+	}); err != nil {
+		t.Fatalf("CreateTransaction: %v", err)
+	}
+
+	csvData := "Date,Merchant,Amount\n2026-12-01,Blue Bottle,6.50\n2026-12-02,Blue Bottle Central,7.00\n"
+
+	// 1. With useAI=false, historical defaults populate category and merchant/branch split.
+	previewNoAI, err := Preview(ctx, store, nil, []byte(csvData), "csv_generic", false)
+	if err != nil {
+		t.Fatalf("Preview(useAI=false) error: %v", err)
+	}
+	if len(previewNoAI.Rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(previewNoAI.Rows))
+	}
+	if previewNoAI.Rows[0].CategoryID != "cat_food" || previewNoAI.Rows[0].Merchant != "Blue Bottle" || previewNoAI.Rows[0].Branch != "" {
+		t.Fatalf("unexpected row0: %+v", previewNoAI.Rows[0])
+	}
+	if previewNoAI.Rows[1].CategoryID != "cat_food" || previewNoAI.Rows[1].Merchant != "Blue Bottle" || previewNoAI.Rows[1].Branch != "Central" {
+		t.Fatalf("unexpected row1: %+v", previewNoAI.Rows[1])
+	}
+
+	// 2. With useAI=true, matched historical rows do NOT call the LLM.
+	counter := &countingCSVLLM{}
+	previewAI, err := Preview(ctx, store, func(_ domain.LLMSettings) (llm.Provider, error) {
+		return counter, nil
+	}, []byte(csvData), "csv_generic", true)
+	if err != nil {
+		t.Fatalf("Preview(useAI=true) error: %v", err)
+	}
+	if counter.calls != 0 || previewAI.AICategorizedCount != 0 {
+		t.Fatalf("expected 0 LLM calls for historically matched rows, got calls=%d aiCount=%d", counter.calls, previewAI.AICategorizedCount)
+	}
+}
+
+func TestCSVOppositeSignRefundAndRuleTagsTxType(t *testing.T) {
+	store := newCSVTestStore(t)
+	ctx := context.Background()
+
+	if err := store.CreateRule(ctx, &domain.Rule{
+		Name:      "Travel Tag",
+		Scope:     "all",
+		RuleType:  "categorize",
+		Pattern:   "Airline",
+		MatchType: "contains",
+		Priority:  10,
+		Enabled:   true,
+		Action: domain.RuleAction{
+			CategoryID: "cat_transport",
+			Tags:       []string{"travel"},
+			TxType:     "expense",
+		},
+	}); err != nil {
+		t.Fatalf("CreateRule: %v", err)
+	}
+
+	csvData := "Date,Merchant,Amount\n2026-12-01,Airline Ticket,500.00\n2026-12-02,Shop Refund,-120.00\n"
+	preview, err := Preview(ctx, store, nil, []byte(csvData), "csv_generic", false)
+	if err != nil {
+		t.Fatalf("Preview error: %v", err)
+	}
+	if len(preview.Rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(preview.Rows))
+	}
+	if len(preview.Rows[0].Tags) != 1 || preview.Rows[0].Tags[0] != "travel" || preview.Rows[0].TxType != domain.TxTypeExpense {
+		t.Fatalf("expected rule tag applied to row 0, got %+v", preview.Rows[0])
+	}
+	refundRow := preview.Rows[1]
+	if refundRow.Status != StatusSkipped || refundRow.TxType != domain.TxTypeRefund || refundRow.Amount != 120 {
+		t.Fatalf("expected skipped-by-default refund row with amount=120 and tx_type=refund, got %+v", refundRow)
+	}
+
+	// Opt-in to import both rows
+	if _, err := Commit(ctx, store, nil, CommitRequest{
+		ProfileID: "csv_generic",
+		Rows: []CommitRow{
+			{
+				RowNumber:  1,
+				Action:     ActionImportNew,
+				OccurredAt: preview.Rows[0].OccurredAt,
+				Merchant:   preview.Rows[0].Merchant,
+				TxType:     preview.Rows[0].TxType,
+				Amount:     preview.Rows[0].Amount,
+				Currency:   preview.Rows[0].Currency,
+				CategoryID: preview.Rows[0].CategoryID,
+				Tags:       preview.Rows[0].Tags,
+				RawLine:    preview.Rows[0].RawLine,
+			},
+			{
+				RowNumber:  2,
+				Action:     ActionImportNew,
+				OccurredAt: refundRow.OccurredAt,
+				Merchant:   refundRow.Merchant,
+				TxType:     refundRow.TxType,
+				Amount:     refundRow.Amount,
+				Currency:   refundRow.Currency,
+				CategoryID: "cat_shopping",
+				RawLine:    refundRow.RawLine,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Commit error: %v", err)
+	}
+
+	txs, _ := store.ListTransactions(ctx, db.TransactionFilter{TxType: domain.TxTypeRefund, Limit: 10})
+	if len(txs) != 1 || txs[0].Amount != 120 || txs[0].Merchant != "Shop Refund" {
+		t.Fatalf("expected refund tx persisted, got %+v", txs)
+	}
+}

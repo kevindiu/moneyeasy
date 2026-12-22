@@ -115,3 +115,38 @@ func TestQuickParseGeneralTxTypesAndPaymentMethods(t *testing.T) {
 		t.Fatalf("unexpected income quick-parse result: %+v", incRes)
 	}
 }
+
+func TestQuickParseAppliesFullRuleActions(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+
+	if err := store.CreateRule(ctx, &domain.Rule{
+		Name:      "Cashback Rule",
+		Scope:     "all",
+		RuleType:  "categorize",
+		Pattern:   "AMZN",
+		MatchType: "contains",
+		Priority:  10,
+		Enabled:   true,
+		Action: domain.RuleAction{
+			CategoryID: "cat_shopping",
+			Merchant:   "Amazon",
+			TxType:     "refund",
+			Tags:       []string{"cashback", "online"},
+		},
+	}); err != nil {
+		t.Fatalf("CreateRule: %v", err)
+	}
+
+	p := NewPipeline(store, nil)
+	tx, err := p.RecordNaturalText(ctx, "AMZN 35.50 USD", "manual")
+	if err != nil {
+		t.Fatalf("RecordNaturalText error: %v", err)
+	}
+	if tx.Merchant != "Amazon" || tx.TxType != domain.TxTypeRefund || tx.CategoryID != "cat_shopping" {
+		t.Fatalf("expected rule merchant/tx_type/category applied, got %+v", tx)
+	}
+	if len(tx.Tags) != 2 || tx.Tags[0] != "cashback" || tx.Tags[1] != "online" {
+		t.Fatalf("expected rule tags applied, got %+v", tx.Tags)
+	}
+}
