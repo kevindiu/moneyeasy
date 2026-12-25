@@ -1,19 +1,23 @@
-name: Update Dependencies & Go Version
+name: Update Toolchains & Dependencies
 
 on:
   schedule:
-    # Every Monday at 02:00 UTC
-    - cron: "0 2 * * 1"
+    # Every Tuesday at 02:00 UTC (offset from Monday Dependabot runs)
+    - cron: "0 2 * * 2"
   workflow_dispatch:
     inputs:
       update_go_version:
         description: "Update Go version in go.mod and Dockerfile"
         type: boolean
         default: true
+      update_node_version:
+        description: "Update Node.js LTS version in .node-version and Dockerfile"
+        type: boolean
+        default: true
       update_go_deps:
         description: "Update Go module dependencies (go get -u ./...)"
         type: boolean
-        default: true
+        default: false
       update_npm_deps:
         description: "Update frontend npm dependencies (npm update)"
         type: boolean
@@ -32,70 +36,120 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup Latest Stable Go
+        if: ${{ github.event_name == 'schedule' || inputs.update_go_version }}
         uses: actions/setup-go@v7
         with:
           go-version: stable
+          cache: true
+
+      - name: Setup Go from go.mod
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.update_go_version }}
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
           cache: true
 
       - name: Update Go version in go.mod and Dockerfile
         if: ${{ github.event_name == 'schedule' || inputs.update_go_version }}
         run: |
           LATEST_GO="$(go env GOVERSION | sed 's/^go//')"
-          LATEST_GO_MINOR="$(echo "${LATEST_GO}" | cut -d. -f1,2)"
-          echo "Latest stable Go: ${LATEST_GO} (minor: ${LATEST_GO_MINOR})"
-
           CURRENT_GO="$(awk '/^go / {print $2; exit}' go.mod)"
-          echo "Current go.mod Go version: ${CURRENT_GO}"
+          echo "Latest stable Go: ${LATEST_GO}, current go.mod: ${CURRENT_GO}"
 
-          if [ "${CURRENT_GO}" != "${LATEST_GO}" ]; then
+          if [ "${CURRENT_GO}" != "${LATEST_GO}" ] && [ "$(printf '%s\n%s\n' "${CURRENT_GO}" "${LATEST_GO}" | sort -V | tail -n1)" = "${LATEST_GO}" ]; then
             go mod edit -go="${LATEST_GO}"
+            CURRENT_GO="${LATEST_GO}"
           fi
 
-          sed -i -E "s|(golang:)[0-9]+\.[0-9]+(\.[0-9]+)?(-alpine)|\1${LATEST_GO_MINOR}\3|" Dockerfile
+          TARGET_GO_MINOR="$(echo "${CURRENT_GO}" | cut -d. -f1,2)"
+          sed -i -E "s|(golang:)[0-9]+\.[0-9]+(\.[0-9]+)?(-alpine)|\1${TARGET_GO_MINOR}\3|" Dockerfile
 
       - name: Update Go module dependencies
-        if: ${{ github.event_name == 'schedule' || inputs.update_go_deps }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.update_go_deps }}
         run: |
           go get -u ./...
           go mod tidy
 
-      - name: Setup Node.js
+      - name: Setup Latest LTS Node.js
+        if: ${{ github.event_name == 'schedule' || inputs.update_node_version }}
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: lts/*
           cache: "npm"
           cache-dependency-path: web/package-lock.json
 
-      - name: Install or update frontend dependencies
-        working-directory: web
+      - name: Setup Node.js from .node-version
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.update_node_version }}
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Update Node.js LTS version in .node-version and Dockerfile
+        if: ${{ github.event_name == 'schedule' || inputs.update_node_version }}
         run: |
-          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.update_npm_deps }}" = "true" ]; then
-            npm update --no-audit --no-fund
-          else
-            npm ci --no-audit --no-fund
+          LATEST_NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
+          CURRENT_NODE_MAJOR="$(tr -d '[:space:]' < .node-version)"
+          echo "Latest LTS Node major: ${LATEST_NODE_MAJOR}, current .node-version: ${CURRENT_NODE_MAJOR}"
+
+          if [ "${LATEST_NODE_MAJOR}" -gt "${CURRENT_NODE_MAJOR}" ]; then
+            printf '%s\n' "${LATEST_NODE_MAJOR}" > .node-version
+            CURRENT_NODE_MAJOR="${LATEST_NODE_MAJOR}"
           fi
 
-      - name: Verify Go vet, tests, and frontend build
+          sed -i -E "s|(node:)[0-9]+(\.[0-9]+)*(-alpine)|\1${CURRENT_NODE_MAJOR}\3|" Dockerfile
+
+      - name: Update frontend npm dependencies
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.update_npm_deps }}
+        working-directory: web
+        run: npm update --no-audit --no-fund
+
+      - name: Check for changes
+        id: changes
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No toolchain or dependency changes detected."
+          fi
+
+      - name: Install frontend dependencies
+        if: ${{ steps.changes.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.update_npm_deps) }}
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: Verify Go vet, tests, and frontend test & build
+        if: ${{ steps.changes.outputs.changed == 'true' }}
         run: |
           go vet ./...
           go test -race -count=1 ./...
+          npm --prefix web test
           npm --prefix web run build
 
+      - name: Verify Docker build
+        if: ${{ steps.changes.outputs.changed == 'true' }}
+        run: DOCKER_BUILDKIT=1 docker build --pull -t moneyeasy:verify .
+
       - name: Create Pull Request
+        if: ${{ steps.changes.outputs.changed == 'true' }}
         uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          commit-message: "chore(deps): update Go version and dependencies"
+          commit-message: "chore(deps): update Go & Node.js toolchains and dependencies"
           branch: chore/update-dependencies
           delete-branch: true
-          title: "chore(deps): update Go version and dependencies"
+          title: "chore(deps): update Go & Node.js toolchains and dependencies"
           body: |
-            Automated dependency & Go toolchain update.
+            Automated Go & Node.js toolchain / dependency update.
 
             ### Checks run in this workflow
             - `go vet ./...`
             - `go test -race -count=1 ./...`
+            - `npm --prefix web test`
             - `npm --prefix web run build`
+            - `docker build --pull`
 
             Please review the diff and merge if everything looks good.
           labels: |
